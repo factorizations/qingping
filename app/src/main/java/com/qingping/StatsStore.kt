@@ -4,6 +4,8 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -51,8 +53,25 @@ object StatsStore {
 
     private val apps = LinkedHashMap<String, AppStat>()
     @Volatile private var dirty = false
+    /** 已经排了一次落盘任务，别重复排 */
+    private var savePending = false
     private val handler = Handler(Looper.getMainLooper())
-    private val saveRunnable = Runnable { flush() }
+    private val saveRunnable = Runnable {
+        savePending = false
+        flush()
+    }
+
+    /**
+     * 落盘走单线程后台队列。
+     *
+     * 序列化（JSONObject 组装）留在调用线程，代价是纯内存操作；
+     * 真正慢的是 writeText 的 fsync，一次几毫秒到几十毫秒，
+     * 放在主线程会在无障碍服务刚记完统计的那一帧造成掉帧。
+     * 单线程保证多次 flush 的写入顺序与提交顺序一致。
+     */
+    private val io: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "qingping-stats-io").apply { isDaemon = true }
+    }
 
     fun init(context: Context) {
         if (::file.isInitialized) return
@@ -77,8 +96,13 @@ object StatsStore {
         s.lastFrom = from
         s.rules.merge(ruleId, 1, Int::plus)
         dirty = true
-        handler.removeCallbacks(saveRunnable)
-        handler.postDelayed(saveRunnable, 2000)
+        // 固定 2 秒节流，而不是每次 record 都 remove + post 一遍。
+        // 改写行为上等价（本来就最多 2 秒落一次盘），但省掉了每次拦截都碰一次
+        // 消息队列 removeCallbacks 的开销。
+        if (!savePending) {
+            savePending = true
+            handler.postDelayed(saveRunnable, 2000)
+        }
     }
 
     /**
@@ -240,9 +264,20 @@ object StatsStore {
                 darr.put(o)
             }
             root.put("diag", darr)
-            file.writeText(root.toString())
+            val json = root.toString()
             dirty = false
+            val target = file
+            io.execute {
+                try {
+                    target.writeText(json)
+                } catch (t: Throwable) {
+                    // 写失败把脏标记放回去，下一次 record 会重新排队
+                    dirty = true
+                    Log.w(TAG, "write stats failed", t)
+                }
+            }
         } catch (t: Throwable) {
+            dirty = true
             Log.w(TAG, "save stats failed", t)
         }
     }

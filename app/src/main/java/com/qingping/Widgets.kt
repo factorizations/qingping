@@ -2,6 +2,7 @@ package com.qingping
 
 import android.animation.ValueAnimator
 import android.content.Context
+import android.os.SystemClock
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -17,6 +18,9 @@ import kotlin.math.min
  */
 
 /** 颜色线性插值，t ∈ [0,1] */
+/** 状态光环的重绘间隔（约 30fps） */
+private const val FRAME_INTERVAL_MS = 33L
+
 private fun lerpColor(a: Int, b: Int, t: Float): Int {
     val k = t.coerceIn(0f, 1f)
     val ar = (a shr 16) and 0xFF
@@ -51,8 +55,11 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
         style = Paint.Style.FILL
         color = Color.WHITE
     }
+    // 复用同一个 RectF。原来每帧 new 一个，120Hz 屏上等于每秒制造 120 个短命对象。
+    private val arcRect = RectF()
     private var angle = -90f
     private var anim: ValueAnimator? = null
+    private var lastFrameAt = 0L
 
     /** 是否旋转（= 拦截引擎正在运行） */
     var running: Boolean = false
@@ -65,17 +72,53 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
 
     private fun startSpin() {
         if (anim != null) return
+        lastFrameAt = 0L
         val a = ValueAnimator.ofFloat(0f, 360f).apply {
             duration = 1100L
             repeatCount = ValueAnimator.INFINITE
             interpolator = LinearInterpolator()
             addUpdateListener {
+                // 限到约 30fps。这个光环只是个"服务在跑"的状态指示，跟着 120Hz
+                // 满帧转圈等于让 GPU 常驻有活干，对一个后台常驻服务不划算；
+                // 30fps 看起来仍然顺滑，一秒钟却少重绘 90 次。
+                val now = SystemClock.uptimeMillis()
+                if (now - lastFrameAt < FRAME_INTERVAL_MS) return@addUpdateListener
+                lastFrameAt = now
                 angle = (it.animatedValue as Float) - 90f
                 invalidate()
             }
         }
         anim = a
         a.start()
+    }
+
+    /** 页面不可见时挂起动画（保留当前角度，回来接着转） */
+    private fun pauseSpin() {
+        val a = anim ?: return
+        if (!a.isPaused) a.pause()
+    }
+
+    private fun resumeSpin() {
+        val a = anim ?: return
+        if (a.isPaused) {
+            lastFrameAt = 0L
+            a.resume()
+        }
+    }
+
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        if (visibility == VISIBLE) resumeSpin() else pauseSpin()
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) resumeSpin() else pauseSpin()
+    }
+
+    override fun onDetachedFromWindow() {
+        stopSpin()
+        super.onDetachedFromWindow()
     }
 
     private fun stopSpin() {
@@ -104,8 +147,8 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
         ring.alpha = 255
 
         if (running) {
-            val o = RectF(cx - r, cy - r, cx + r, cy + r)
-            canvas.drawArc(o, angle, 92f, false, ring)
+            arcRect.set(cx - r, cy - r, cx + r, cy + r)
+            canvas.drawArc(arcRect, angle, 92f, false, ring)
         } else {
             canvas.drawCircle(cx, cy, 4.2f * d, core)
         }

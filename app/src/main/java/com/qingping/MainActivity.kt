@@ -8,10 +8,14 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -26,6 +30,9 @@ import android.widget.Toast
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+
+/** 图标填充批次：每个 16ms 帧补几个应用图标 */
+private const val ICON_BATCH = 3
 
 /**
  * 主界面（0.9 重设计）。
@@ -49,6 +56,20 @@ class MainActivity : Activity() {
 
     /** 列表数据签名，避免每次 onResume 都重建列表造成闪烁 */
     private var listSig = ""
+
+    // 应用图标与名称缓存。getApplicationIcon / getApplicationInfo 都是跨进程调用，
+    // 列表里每个应用各来一次，在重建列表时会明显顶手；缓存后只有首次需要付这个成本。
+    private val iconCache = HashMap<String, Drawable>()
+    private val labelCache = HashMap<String, String>()
+
+    /** 待逐个填充图标的行。图标解码分批做，避免一次性卡住主线程。 */
+    private val iconQueue = ArrayList<Pair<ImageView, String>>()
+    private val iconHandler = Handler(Looper.getMainLooper())
+
+    /** 电池优化豁免状态（"运行保障"卡里那行） */
+    private var batteryState: TextView? = null
+    private var batterySub: TextView? = null
+    private var iconPumpPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -291,14 +312,10 @@ class MainActivity : Activity() {
         }
 
         val icon = ImageView(this).apply {
-            try {
-                setImageDrawable(pm.getApplicationIcon(s.pkg))
-            } catch (_: Throwable) {
-                setImageResource(R.drawable.ic_app)
-            }
             scaleType = ImageView.ScaleType.FIT_CENTER
             clipToOutline = true
         }
+        attachIcon(icon, s.pkg)
         row.addView(icon, LinearLayout.LayoutParams(dp(38f), dp(38f)))
 
         val mid = LinearLayout(this).apply {
@@ -306,11 +323,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setPadding(dp(12f), 0, dp(10f), 0)
         }
-        val name = try {
-            pm.getApplicationLabel(pm.getApplicationInfo(s.pkg, 0)).toString()
-        } catch (_: Throwable) {
-            s.pkg
-        }
+        val name = appLabel(pm, s.pkg)
         mid.addView(Ui.text(this, name, 14f, Ui.TEXT, bold = true))
         val ruleDesc = s.rules.entries.sortedByDescending { it.value }
             .joinToString(" · ") { (k, v) -> ruleName(k) + " " + v }
@@ -473,11 +486,82 @@ class MainActivity : Activity() {
             })
             card.addView(r)
         }
+        card.addView(buildBatteryRow())
         card.addView(Ui.tonalButton(this, "查看详细说明与系统设置指引") { showGuidance() },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).also { it.topMargin = dp(16f) })
         return card
+    }
+
+    /**
+     * 电池优化豁免那一行。
+     *
+     * 无障碍服务本身由系统绑定、开机自恢复，但 HyperOS 的省电策略仍可能把整个
+     * 进程冻结，表现就是"用着好好的，过一会儿不拦了"。系统不会替应用主动申请
+     * 豁免，只能由用户在这里点一下——所以把它摆在界面上，而不是只写进说明文字。
+     */
+    private fun buildBatteryRow(): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(14f), 0, 0)
+            isClickable = true
+            background = Ui.ripple(this@MainActivity, Ui.CARD, 12f)
+            setOnClickListener { requestIgnoreBattery() }
+        }
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        col.addView(Ui.text(this, "电池优化豁免", 14f, Ui.TEXT, bold = true))
+        batterySub = Ui.text(this, "", 11f, Ui.TEXT_3).apply {
+            setPadding(0, dp(3f), 0, 0)
+        }
+        col.addView(batterySub)
+        row.addView(col)
+
+        batteryState = TextView(this).apply {
+            textSize = 11f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            typeface = Ui.medium()
+            minWidth = dp(52f)
+            setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
+        }
+        row.addView(batteryState)
+        return row
+    }
+
+    private fun isIgnoringBattery(): Boolean = try {
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        pm.isIgnoringBatteryOptimizations(packageName)
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun requestIgnoreBattery() {
+        if (isIgnoringBattery()) {
+            Toast.makeText(this, "已经豁免，无需再设置", Toast.LENGTH_SHORT).show()
+            return
+        }
+        // 先走系统专用的豁免弹窗；部分 ROM 删掉了这个入口，再退回设置列表
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName")
+                )
+            )
+            return
+        } catch (_: Throwable) {
+            // 忽略，走下面的兜底
+        }
+        try {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        } catch (_: Throwable) {
+            Toast.makeText(this, "请在系统设置的电池选项里手动允许清屏后台运行", Toast.LENGTH_LONG).show()
+        }
     }
 
     // ================= 刷新 =================
@@ -524,12 +608,25 @@ class MainActivity : Activity() {
         val weekSum = days.sum()
         trendCaption.text = if (weekSum > 0) "共 $weekSum 次" else ""
 
+        val ignore = isIgnoringBattery()
+        batteryState?.let {
+            it.text = if (ignore) "已豁免" else "未豁免"
+            it.setTextColor(if (ignore) Ui.BRAND_DEEP else Ui.WARN)
+            it.background = Ui.pill(this, if (ignore) Ui.BRAND_SOFT else Ui.WARN_SOFT)
+        }
+        batterySub?.text = if (ignore) {
+            "系统不会因省电策略冻结清屏"
+        } else {
+            "点此允许后台运行，降低被清理后失效的概率"
+        }
+
         val rows = StatsStore.snapshot()
         val sig = rows.joinToString("|") { it.pkg + ":" + it.total + ":" + it.rules }
         if (sig == listSig) return
         listSig = sig
 
         appList.removeAllViews()
+        iconQueue.clear()
         if (rows.isEmpty()) {
             emptyBox.visibility = View.VISIBLE
             return
@@ -542,6 +639,72 @@ class MainActivity : Activity() {
             appList.addView(appRow(pm, s, maxTotal))
             if (i < shown.size - 1) appList.addView(Ui.divider(this))
         }
+    }
+
+    /**
+     * 图标分批填充。
+     *
+     * 原来 appRow 里直接 getApplicationIcon()：列表 8 行就是 8 次同步跨进程调用 +
+     * 8 次 PNG 解码，全压在主线程，onResume 一进来就能感觉到顿一下。现在先挂占位图，
+     * 每 16ms 补 3 个，用户几乎看不到差异，主线程却不用再一次性扛完。
+     */
+    private fun attachIcon(iv: ImageView, pkg: String) {
+        val cached = iconCache[pkg]
+        if (cached != null) {
+            iv.setImageDrawable(cached)
+            return
+        }
+        iv.setImageResource(R.drawable.ic_app)
+        iconQueue.add(iv to pkg)
+        if (!iconPumpPending) {
+            iconPumpPending = true
+            iconHandler.postDelayed(iconPump, 16L)
+        }
+    }
+
+    // 显式标注类型：这个 Runnable 在自己的 run() 里重新 post 自己，
+    // 不写类型的话 Kotlin 会卡在递归推断上（Type checking has run into a recursive problem）。
+    private val iconPump: Runnable = object : Runnable {
+        override fun run() {
+            iconPumpPending = false
+            val pm = packageManager
+            var n = 0
+            while (iconQueue.isNotEmpty() && n < ICON_BATCH) {
+                val (iv, pkg) = iconQueue.removeAt(0)
+                var d = iconCache[pkg]
+                if (d == null) {
+                    d = try {
+                        pm.getApplicationIcon(pkg)
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (d != null) iconCache[pkg] = d
+                }
+                if (d != null) iv.setImageDrawable(d)
+                n++
+            }
+            if (iconQueue.isNotEmpty()) {
+                iconPumpPending = true
+                iconHandler.postDelayed(iconPump, 16L)
+            }
+        }
+    }
+
+    private fun appLabel(pm: PackageManager, pkg: String): String {
+        labelCache[pkg]?.let { return it }
+        val n = try {
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        } catch (_: Throwable) {
+            pkg
+        }
+        labelCache[pkg] = n
+        return n
+    }
+
+    override fun onDestroy() {
+        iconHandler.removeCallbacks(iconPump)
+        iconQueue.clear()
+        super.onDestroy()
     }
 
     /** 数字滚动，避免刷新时数字硬跳 */

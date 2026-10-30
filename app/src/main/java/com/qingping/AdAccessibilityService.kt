@@ -335,9 +335,10 @@ class AdAccessibilityService : AccessibilityService() {
         val list = try { windows } catch (_: Throwable) { null } ?: return null
         for (w in list) {
             try {
-                if (!w.isActive && w.root?.packageName?.toString() != s.pkg) continue
-                val r = w.root ?: continue
-                findSkipNode(r)?.let { return it }
+                // w.root 是一次跨进程调用，取一次就够，别在条件里再取第二次
+                val wr = w.root ?: continue
+                if (!w.isActive && wr.packageName?.toString() != s.pkg) continue
+                findSkipNode(wr)?.let { return it }
             } catch (_: Throwable) {
                 // 窗口可能随时销毁，忽略
             }
@@ -364,49 +365,64 @@ class AdAccessibilityService : AccessibilityService() {
         stack.add(root)
         var count = 0
         var fallback: AccessibilityNodeInfo? = null
+        // 整个遍历复用同一个 Rect。原来每到一个节点就 new 一个，一次扫描
+        // 上千个节点就是上千个短命对象，红米这类高刷机型上 GC 抖动很影响手感。
+        val r = Rect()
 
         while (stack.isNotEmpty() && count < MAX_TRAVERSE) {
             val n = stack.removeLast()
             count++
 
-            val r = Rect()
-            n.getBoundsInScreen(r)
-            // 不用 isVisibleToUser 剪枝：开屏广告刚出现的一两帧里系统还没算完
-            // 可见性，会被判成不可见，而这时恰恰是最佳点击时机。
-            val usable = n.isVisibleToUser || (!r.isEmpty && r.width() > 0 && r.height() > 0)
-            if (usable) {
-                val text = n.text?.toString()
-                val desc = n.contentDescription?.toString()
-                val id = n.viewIdResourceName
-                val label = labelOf(text, desc)
+            val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
+            val childCount = n.childCount
 
-                val byText = label.isNotEmpty() && RuleEngine.isSkipText(label)
-                val byId = RuleEngine.isSkipId(id) && !RuleEngine.isExcludedText(label)
-                val byClose = label.isNotEmpty() && RuleEngine.isSplashCloseText(label) && inTopRight(r)
+            // ---- 先做不产生 IPC 的文案判定 ----
+            // text / contentDescription 在取的那一刻就已经拿到了，纯字符串正则；
+            // 而 getBoundsInScreen、isVisibleToUser、viewIdResourceName 全是跨进程调用，
+            // 必须推迟到"确实可能是目标"之后再调。开屏界面里带「跳过」字样的节点
+            // 通常只有个位数，这一条能把每次扫描的 IPC 次数砍掉一个数量级。
+            val textHit = label.isNotEmpty() && RuleEngine.isSkipText(label)
+            val closeHit = label.isNotEmpty() && RuleEngine.isSplashCloseText(label)
+            val idHit = if (textHit || closeHit) false else {
+                RuleEngine.isSkipId(n.viewIdResourceName) && !RuleEngine.isExcludedText(label)
+            }
+            // 文案被拆成多个子节点的场景："跳" + "过"、"跳过" + "3s"。
+            // 要求容器自己不带文案：带文案的节点走上面的常规通道就够了，
+            // 否则界面上每个两三个子控件的布局容器都要取一次坐标，等于没优化。
+            val compositeCand = !textHit && !idHit && !closeHit && label.isEmpty() &&
+                fallback == null && childCount in 2..4
 
-                if (byText || byId || byClose) {
-                    // 必须存在"可点击且尺寸合理"的祖先：纯文字节点点它没意义，
-                    // 手势点它反而可能落到背后的整屏容器上，等于点广告。
-                    if (clickableChain(n) != null) {
-                        if (RuleEngine.isPlausibleButton(r.width(), r.height(), screenW, screenH)) {
-                            return n
+            if (textHit || idHit || closeHit || compositeCand) {
+                n.getBoundsInScreen(r)
+                // 不用 isVisibleToUser 单独剪枝：开屏广告刚出现的一两帧里系统还没算完
+                // 可见性，会被判成不可见，而这时恰恰是最佳点击时机。
+                val usable = n.isVisibleToUser || (!r.isEmpty && r.width() > 0 && r.height() > 0)
+                // 「关闭」类文案还必须在右上角，否则是页面中间的普通关闭按钮
+                if (usable && (!closeHit || inTopRight(r))) {
+                    if (textHit || idHit || closeHit) {
+                        // 必须存在"可点击且尺寸合理"的祖先：纯文字节点点它没意义，
+                        // 手势点它反而可能落到背后的整屏容器上，等于点广告。
+                        if (clickableChain(n) != null) {
+                            if (RuleEngine.isPlausibleButton(r.width(), r.height(), screenW, screenH)) {
+                                return n
+                            }
+                            if (fallback == null) fallback = n
                         }
-                        if (fallback == null) fallback = n
                     }
-                }
-
-                // 文案被拆成多个子节点的场景："跳" + "过"、"跳过" + "3s"
-                if (fallback == null && n.childCount in 2..4) {
-                    val texts = collectChildLabels(n)
-                    if (texts != null && RuleEngine.isCompositeSkipText(texts) && clickableChain(n) != null) {
-                        if (RuleEngine.isPlausibleButton(r.width(), r.height(), screenW, screenH)) return n
-                        fallback = n
+                    if (compositeCand) {
+                        val texts = collectChildLabels(n)
+                        if (texts != null && RuleEngine.isCompositeSkipText(texts) && clickableChain(n) != null) {
+                            if (RuleEngine.isPlausibleButton(r.width(), r.height(), screenW, screenH)) return n
+                            fallback = n
+                        }
                     }
                 }
             }
 
-            for (i in 0 until n.childCount) {
-                n.getChild(i)?.let { stack.add(it) }
+            if (childCount > 0) {
+                for (i in 0 until childCount) {
+                    n.getChild(i)?.let { stack.add(it) }
+                }
             }
         }
         return fallback
