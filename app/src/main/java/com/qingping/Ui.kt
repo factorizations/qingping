@@ -198,7 +198,7 @@ object Ui {
     /** 卡片副标题 / 说明 */
     fun caption(ctx: Context, s: String): TextView =
         text(ctx, s, 12f, TEXT_2).apply {
-            lineSpacing(dp(ctx, 3f).toFloat(), 1f)
+            setLineSpacing(dp(ctx, 3f).toFloat(), 1f)
         }
 
     /** 大数字：等宽数字，刷新时宽度不跳动 */

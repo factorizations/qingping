@@ -412,7 +412,7 @@ class MainActivity : Activity() {
         texts.addView(Ui.text(this, label, 14f, Ui.TEXT, bold = true))
         texts.addView(Ui.text(this, sub, 11f, Ui.TEXT_3).apply {
             setPadding(0, dp(4f), 0, 0)
-            lineSpacing(dp(2f).toFloat(), 1f)
+            setLineSpacing(dp(2f).toFloat(), 1f)
         })
         row.addView(texts)
         row.addView(ToggleView(this, checked, onChange))
