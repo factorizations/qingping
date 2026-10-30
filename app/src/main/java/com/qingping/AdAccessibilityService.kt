@@ -51,6 +51,9 @@ class AdAccessibilityService : AccessibilityService() {
         /** 前多少次扫描用高频节流 */
         private const val FAST_SCAN_COUNT = 12
 
+        /** 控件指纹里坐标的量化网格（像素） */
+        private const val KEY_GRID = 16
+
         /** 一次点击失败后多久复查/重试 */
         private const val CLICK_RETRY_DELAY_MS = 400L
 
@@ -617,17 +620,22 @@ class AdAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * 控件指纹：类名 + id + 屏幕矩形，用于"同一个控件最多试两次"。
+     * 控件指纹：类名 + viewId + 量化后的中心点，用于"同一个控件最多试两次"。
      *
      * 刻意不含文案：开屏按钮的文案会随倒计时变化（"跳过 5" -> "跳过 4"），
      * 带上文案会让每次重扫都认为是一个新控件，重试次数永远用不完。
+     * 坐标也要量化，否则倒计时让按钮宽度变几像素，指纹同样会变。
      */
     private fun clickKey(n: AccessibilityNodeInfo): String {
         val r = Rect()
         n.getBoundsInScreen(r)
         val id = n.viewIdResourceName ?: ""
         val cls = n.className?.toString() ?: ""
-        return cls + "|" + id + "|" + r.left + "," + r.top + "," + r.right + "," + r.bottom
+        // 中心点量化到 16px 网格：倒计时从 "跳过 5" 变成 "跳过 4" 时按钮宽度
+        // 往往只差几像素，用原始 bounds 会让指纹失效、重试次数被重置。
+        val cx = r.centerX() / KEY_GRID
+        val cy = r.centerY() / KEY_GRID
+        return cls + "|" + id + "|" + cx + "," + cy
     }
 
     private fun inTopRight(r: Rect): Boolean =
