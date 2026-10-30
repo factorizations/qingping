@@ -64,7 +64,7 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(Ui.dp(this@MainActivity, 30f), Ui.dp(this@MainActivity, 30f))
         })
         title.addView(Ui.text(this, "  清屏", 22f, Ui.ON_SURFACE, bold = true))
-        title.addView(Ui.text(this, "  v0.7", 12f, Ui.ON_SURFACE_VAR).apply { gravity = Gravity.BOTTOM })
+        title.addView(Ui.text(this, "  v" + versionName(), 12f, Ui.ON_SURFACE_VAR).apply { gravity = Gravity.BOTTOM })
         root.addView(title)
         root.addView(Ui.text(this, "自动跳过开屏广告 · 拦截误触跳转 · 数据仅存本机", 12f, Ui.ON_SURFACE_VAR).apply {
             setPadding(0, Ui.dp(this@MainActivity, 4f), 0, Ui.dp(this@MainActivity, 14f))
@@ -127,7 +127,7 @@ class MainActivity : Activity() {
         // ===== 规则卡 =====
         val ruleCard = Ui.card(this)
         ruleCard.addView(Ui.text(this, "拦截规则", 16f, Ui.ON_SURFACE, bold = true))
-        ruleCard.addView(Ui.switchRow(this, "开屏广告自动跳过", "识别到跳过按钮立即点击", AppPrefs.splashSkipEnabled) { AppPrefs.splashSkipEnabled = it })
+        ruleCard.addView(Ui.switchRow(this, "开屏广告自动跳过", "仅应用切前台后 8 秒内识别，跳过片头等场景不会误点", AppPrefs.splashSkipEnabled) { AppPrefs.splashSkipEnabled = it })
         ruleCard.addView(divider())
         ruleCard.addView(Ui.switchRow(this, "广告 SDK 全屏页自动关闭", "穿山甲 / 优量汇 / AdMob 等约 20 家", AppPrefs.adActivityEnabled) { AppPrefs.adActivityEnabled = it })
         ruleCard.addView(divider())
@@ -169,6 +169,13 @@ class MainActivity : Activity() {
 
         setContentView(scroll)
         requestNotificationPermissionIfNeeded()
+    }
+
+    /** 版本号从 APK 自身读取，避免界面文案与 build.gradle.kts 各自维护 */
+    private fun versionName(): String = try {
+        packageManager.getPackageInfo(packageName, 0).versionName ?: "?"
+    } catch (_: Throwable) {
+        "?"
     }
 
     private fun bigNum(v: String) = TextView(this).apply {

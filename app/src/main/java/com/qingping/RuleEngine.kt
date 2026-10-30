@@ -3,27 +3,62 @@ package com.qingping
 /**
  * 内置静态规则引擎。与执行逻辑解耦，后续可扩展为 JSON 规则订阅。
  *
- * 设计原则（沿用 0.2 的保守思路并适度放宽）：
- * - 开屏"跳过"：文本/控件 id 双通道匹配，命中后优先 performAction，
- *   失败才用无障碍手势点击坐标；手势兜底仅在本服务被授予 canPerformGestures 时可用。
- * - 广告 SDK 全屏页：按 Activity 类名前缀识别，先找明确的关闭按钮，找不到才 GLOBAL_ACTION_BACK。
- * - 误触跳转：仅对用户显式勾选的名单包名执行返回，默认名单是各应用商店，
- *   且默认关闭该开关，避免误伤用户主动打开商店的场景。
+ * 0.8 起大量参考现成同类工具的实战策略（GKD 的规则选择器思路、
+ * 李跳跳/一指禅的"开屏时段"判定），核心是三条：
+ *
+ * 1. **开屏时段**：只在应用切换到前台后的几秒内识别跳过按钮。
+ *    视频类应用的"跳过片头/跳过片尾"是长驻控件，不加时段限制必然误点。
+ * 2. **文案白名单 + 黑名单**：白名单是"跳过/skip/带倒计时的关闭广告"，
+ *    黑名单排除"片头/片尾/花絮/此集/引导/教程"等播放器与新手引导场景。
+ * 3. **控件形态约束**：跳过按钮是小尺寸角标，整行整块的大按钮一律不点。
+ *
+ * 保守原则不变：绝不盲点屏幕坐标，所有点击都必须落在通过上述三重校验的控件上。
  */
 object RuleEngine {
+
+    /** 开屏时段：应用切到前台后多久内允许识别跳过按钮（毫秒） */
+    const val SPLASH_WINDOW_MS = 8000L
+
+    /** 跳过按钮的文案长度上限：超过一定长度的多半是正文或标题 */
+    private const val SKIP_MAX_LEN = 12
+
+    /** 跳过按钮的尺寸上限（相对屏幕比例）：开屏跳过永远是小角标 */
+    const val MAX_BTN_W_RATIO = 0.55f
+    const val MAX_BTN_H_RATIO = 0.12f
 
     /**
      * 开屏跳过文本（包含匹配，忽略大小写）。
      * 覆盖实测样本：
-     *   "跳过"、"跳过 02"、"跳过广告"、"1s 跳过广告"（航旅纵横）、
-     *   "Skip"、"Skip Ad"、"5s后跳过"、"关闭广告 3s"。
+     *   "跳过"、"跳过 02"（贴吧）、"1s 跳过广告"（航旅纵横）、
+     *   "5s后跳过"、"Skip"、"Skip Ad"、"关闭广告 3s"。
      */
     private val SKIP_TEXT = Regex(
-        "跳过|skip\\s*ad|\\bskip\\b|ad\\s*close|\\d+\\s*[sS秒]?\\s*关闭广告",
+        "跳过" +                       // 最常见：跳过、跳过 02、5s后跳过
+        "|skip\\s*ad|\\bskip\\b|ad\\s*close" +   // 英文：Skip / Skip Ad / ad close
+        "|\\d+\\s*[sS秒]?\\s*后?\\s*(?:关闭|跳过)" +   // 数字在前：3s关闭、3秒后关闭
+        "|(?:关闭|跳过)(?:广告)?\\s*\\d+\\s*[sS秒]?",    // 数字在后：关闭广告 3s
         RegexOption.IGNORE_CASE
     )
 
-    /** 广告页关闭按钮的精确文本/描述 */
+    /**
+     * 黑名单：命中这些词的控件一定不是开屏广告按钮。
+     * 主要来自播放器（跳过片头/片尾/花絮）、新手引导、直播场次切换等场景。
+     */
+    private val SKIP_EXCLUDE = Regex(
+        "片头|片尾|片花|预告|花絮|彩蛋|此集|该集|下集|上集|下一集|上一集|" +
+        "开场|片前|前置|引导|教程|介绍|讲解|演示|演示视频|" +
+        "直播|回放|试看|免广告|会员|订阅|更新|" +
+        // 英文片头片尾与网页正文里的 "Skip to content" / "Skip tutorial"
+        "intro|outro|content|tutorial|guide|step",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** 开屏场景额外接受的"关闭"类文案（很多开屏广告只有 × 或"关闭"） */
+    private val SPLASH_CLOSE_TEXT = setOf(
+        "关闭", "关闭广告", "close", "×", "✕", "✖", "x", "X", "㐅"
+    )
+
+    /** 广告 SDK 全屏页的关闭按钮文案 */
     private val CLOSE_TEXT = setOf(
         "关闭", "关闭广告", "跳过广告", "关闭獎勵", "×", "✕", "x", "X", "close", "Close"
     )
@@ -31,15 +66,9 @@ object RuleEngine {
     private const val CLOSE_ID_HINT = "close"
     private const val SKIP_ID_HINT = "skip"
 
-    /** 倒计时提取："跳过 3" / "3s跳过" / "3 秒后跳过" */
-    private val COUNTDOWN = Regex(
-        "(?:(\\d+)\\s*[sS秒]?\\s*(?:跳过|skip))|(?:(?:跳过|skip)\\s*(\\d+)\\s*[sS秒]?)|(\\d+)\\s*[sS秒]\\s*后",
-        RegexOption.IGNORE_CASE
-    )
-
     /** 常见广告 SDK 的 Activity 全限定类名前缀 */
     val AD_ACTIVITY_PREFIXES = listOf(
-        "com.bytedance.sdk.openadsdk.",          // 字节穿山甲 / Pangle
+        "com.bytedance.sdk.openadsdk.",           // 字节穿山甲 / Pangle
         "com.qq.e.ads.",                          // 腾讯优量汇 / 广点通
         "com.qq.e.tg.",                           // 优量汇激励视频
         "com.baidu.mobads.appactivity.",          // 百度
@@ -78,7 +107,60 @@ object RuleEngine {
         "com.lenovo.leos.appstore"           // 联想
     )
 
-    fun isSkipText(text: String): Boolean = SKIP_TEXT.containsMatchIn(text)
+    /** 零宽字符：广告方会插进文案里规避文本匹配 */
+    private val ZERO_WIDTH = Regex("[\u200B-\u200D\uFEFF]")
+
+    /** 分隔符与包裹符："跳 过"、"跳\n过"、"跳·过"、"[跳过]" */
+    private val SEPARATORS = Regex("[\\s\\p{Z}·\\-_|/•\\[\\]()（）【】]+")
+
+    /** 去掉零宽字符与分隔符，得到紧凑文案 */
+    fun normalizeText(text: String): String =
+        SEPARATORS.replace(ZERO_WIDTH.replace(text, ""), "")
+
+    private fun isSkipToken(t: String): Boolean {
+        if (t.isEmpty() || t.length > SKIP_MAX_LEN) return false
+        if (SKIP_EXCLUDE.containsMatchIn(t)) return false
+        return SKIP_TEXT.containsMatchIn(t)
+    }
+
+    /**
+     * 判断文案是不是开屏"跳过"按钮。
+     * 三重校验：长度上限 + 黑名单排除 + 白名单命中。
+     * 先按原文匹配（快路径），再按去掉零宽字符与分隔符的紧凑文案匹配，
+     * 覆盖 "跳 过" / "跳·过" / "[跳过]" 这类被拆开或包裹的写法。
+     */
+    fun isSkipText(text: String): Boolean {
+        val raw = text.trim()
+        if (raw.isEmpty()) return false
+        if (isSkipToken(raw)) return true
+        val packed = normalizeText(raw)
+        return packed != raw && isSkipToken(packed)
+    }
+
+    /**
+     * 多子节点拼接匹配：广告常把按钮文案拆成两个节点（"跳" + "过"），
+     * 或把倒计时并进同一行（"跳过" + "3s"）。这里把容器的直接子节点
+     * 文案拼起来再判定一次。
+     */
+    fun isCompositeSkipText(childTexts: List<String>): Boolean {
+        if (childTexts.size < 2) return false
+        val sb = StringBuilder()
+        for (c in childTexts) {
+            val t = c.trim()
+            if (t.isEmpty()) continue
+            sb.append(t)
+        }
+        if (sb.length == 0) return false
+        val joined = sb.toString()
+        if (joined.length > SKIP_MAX_LEN + 4) return false
+        return isSkipText(joined)
+    }
+
+    /** 开屏场景下额外可接受的"关闭/×"文案 */
+    fun isSplashCloseText(text: String): Boolean = text.trim() in SPLASH_CLOSE_TEXT
+
+    /** 该文案是否命中了黑名单（诊断用，说明"虽然像但不是"） */
+    fun isExcludedText(text: String): Boolean = SKIP_EXCLUDE.containsMatchIn(text.trim())
 
     fun isCloseText(text: String): Boolean = text.trim() in CLOSE_TEXT
 
@@ -87,6 +169,16 @@ object RuleEngine {
 
     fun isSkipId(viewId: String?): Boolean =
         viewId != null && viewId.substringAfterLast('/', viewId).lowercase().contains(SKIP_ID_HINT)
+
+    /**
+     * 跳过按钮的形态约束：开屏跳过永远是角落里的小控件。
+     * 整行整块的大按钮（信息流里的"关闭广告"）一律拒绝，避免误触。
+     */
+    fun isPlausibleButton(w: Int, h: Int, screenW: Float, screenH: Float): Boolean {
+        if (w <= 0 || h <= 0) return false
+        if (screenW <= 0f || screenH <= 0f) return true
+        return w <= screenW * MAX_BTN_W_RATIO && h <= screenH * MAX_BTN_H_RATIO
+    }
 
     /** @deprecated 0.4 起不再等待倒计时：按钮倒计时期间即可点击。恒返回 0。 */
     fun skipDelayMs(text: String): Long {

@@ -2,41 +2,77 @@ package com.qingping
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.app.KeyguardManager
+import android.content.Context
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
 /**
- * 清屏核心：无障碍服务（0.7）。
+ * 清屏核心：无障碍服务（0.8）。
  *
- * 0.7 关键修复（针对"航旅纵横/贴吧开屏广告没跳过"）：
- * - 不再要求 rootInActiveWindow 的包名等于事件包名，并在所有窗口里查找跳过控件；
- * - 去掉 isVisibleToUser 的整树剪枝，改判"有屏幕坐标且非零尺寸"；
- * - text 与 contentDescription 双通道匹配；
- * - 点击成功后复查、失败改手势兜底，冷却只在确认生效后才记。
+ * 0.8 的核心变化是引入"开屏会话（session）"状态机，参考 Android-Touch-Helper
+ * 与本项目此前踩过的坑：
  *
- * 相比 0.2 的变化：
- * 1. 开屏跳过支持倒计时解析（"跳过 3" 等 3 秒后再点）与控件 id 双通道匹配。
- * 2. 新增广告 SDK 全屏 Activity 识别：先找明确关闭按钮，找不到才返回键。
- * 3. 新增误触跳转自动返回（名单制，默认关闭）。
- * 4. 统计改走 StatsStore（JSON 文件），保留"动作已执行"而非"广告已关闭"的口径。
+ * 1. **会话代替时间戳**：应用切到前台才开一个 8 秒的会话，会话内才允许识别跳过
+ *    按钮；会话外的高频 content-changed 事件直接返回，既省电又杜绝了
+ *    "在信息流里看到'跳过片头'被误点"的误伤。
+ * 2. **温启动**：锁屏后回到同一个 App 常常会再放一次开屏广告，而部分 ROM
+ *    不把 USER_PRESENT 广播投给三方应用，只能靠窗口事件推断，这里用
+ *    wakeupPending 标记"锁屏窗口盖住过当前 App"。
+ * 3. **点击重试两次**：第一次走 ACTION_CLICK（精准），400ms 后控件仍在改用
+ *    真实手势（大量广告把按钮画在 WebView/自绘层，ACTION_CLICK 返回 true 但
+ *    页面毫无反应）。
+ * 4. **形态约束**：跳过按钮永远是小角标，整行整块的大按钮一律不点。
  *
- * 保守原则保留：绝不盲点坐标；点击优先 performAction，手势仅为最后兜底。
+ * 保守原则不变：绝不盲点屏幕坐标，所有点击都必须落在通过校验的控件上。
  */
 class AdAccessibilityService : AccessibilityService() {
 
     companion object {
         private const val TAG = "QingPing"
-        private const val SCAN_INTERVAL_MS = 200L
-        private const val CLICK_COOLDOWN_MS = 2500L
+
+        /** 同一会话内两次扫描的最小间隔（content-changed 事件非常密集） */
+        private const val SCAN_THROTTLE_MS = 120L
+
+        /**
+         * 会话后半段的扫描间隔。
+         * 跳过按钮基本都出现在开屏后 1 秒内，前 12 次扫描已经足够密，
+         * 之后继续用 120ms 全树遍历只是白白烧电，放宽到 350ms。
+         */
+        private const val LATE_SCAN_THROTTLE_MS = 350L
+
+        /** 前多少次扫描用高频节流 */
+        private const val FAST_SCAN_COUNT = 12
+
+        /** 一次点击失败后多久复查/重试 */
+        private const val CLICK_RETRY_DELAY_MS = 400L
+
+        /** 同一控件最多尝试次数（1 次 ACTION_CLICK + 1 次手势） */
+        private const val MAX_CLICK_ATTEMPTS = 2
+
+        /** 成功跳过后同包冷却，避免重复计数 */
+        private const val CLICK_OK_COOLDOWN_MS = 2500L
+
+        /** 误触跳转拦截的冷却 */
         private const val JUMP_COOLDOWN_MS = 5000L
-        private const val MAX_TRAVERSE = 1200
+
+        private const val MAX_TRAVERSE = 1500
         private const val MAX_ANCESTOR_DEPTH = 8
+
+        /**
+         * 可点击祖先的尺寸上限（相对屏幕）。
+         * 广告页最常见的坑：跳过按钮外面套着一个整屏可点击容器，点它等于
+         * 点广告本身，直接跳转到落地页。超过这个尺寸的祖先一律不点。
+         */
+        private const val MAX_CLICK_W_RATIO = 0.85f
+        private const val MAX_CLICK_H_RATIO = 0.35f
 
         @Volatile
         var instance: AdAccessibilityService? = null
@@ -45,20 +81,49 @@ class AdAccessibilityService : AccessibilityService() {
         val running: Boolean get() = instance != null
     }
 
+    /** 一次"开屏时段"。应用每次切到前台新建一个，超时或成功即失效。 */
+    private class Session(val pkg: String, val warm: Boolean) {
+        val startedAt: Long = System.currentTimeMillis()
+        var lastScanAt: Long = 0L
+        var scanCount: Int = 0
+
+        /** 已尝试点击的控件次数，键由控件特征拼成 */
+        val attempts = HashMap<String, Int>()
+
+        /** 已确认跳过成功，本会话不再扫描 */
+        var done: Boolean = false
+    }
+
     private val handler = Handler(Looper.getMainLooper())
     private val cooldowns = HashMap<String, Long>()
+
+    @Volatile private var session: Session? = null
     private var lastForegroundPkg = ""
+
+    /** 锁屏窗口盖住过当前 App，下次同包回来按温启动处理 */
+    private var wakeupPending = false
+
+    private var screenW = 0f
+    private var screenH = 0f
+    private var keyguard: KeyguardManager? = null
+    private var power: PowerManager? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         AppPrefs.serviceEverEnabled = true
-        Log.i(TAG, "accessibility service connected")
+        val dm = resources.displayMetrics
+        screenW = dm.widthPixels.toFloat()
+        screenH = dm.heightPixels.toFloat()
+        keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        Log.i(TAG, "accessibility service connected, screen=" + screenW + "x" + screenH)
     }
 
     override fun onDestroy() {
         if (instance === this) instance = null
         handler.removeCallbacksAndMessages(null)
+        session = null
         super.onDestroy()
     }
 
@@ -67,10 +132,10 @@ class AdAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
         try {
-            if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                handleWindowState(e)
-            } else if (e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
-                handleWindowContent(e)
+            when (e.eventType) {
+                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> handleWindowState(e)
+                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> handleWindowContent()
+                else -> Unit
             }
         } catch (t: Throwable) {
             // 事件回调绝不能抛异常，否则系统可能直接禁用本服务
@@ -78,91 +143,538 @@ class AdAccessibilityService : AccessibilityService() {
         }
     }
 
-    // ---------- 事件入口 ----------
+    // ---------- 窗口事件：会话的开关都只发生在这里 ----------
 
     private fun handleWindowState(e: AccessibilityEvent) {
         val pkg = e.packageName?.toString() ?: return
-        if (isIgnoredPkg(pkg)) return
+        val cls = e.className?.toString()
         val now = System.currentTimeMillis()
-        val from = lastForegroundPkg
-        lastForegroundPkg = pkg
 
-        // 1. 误触跳转拦截：新窗口属于跳转名单 -> 自动返回
-        if (AppPrefs.autoBackEnabled && RuleEngine.isJumpTarget(pkg) &&
-            shouldFire("jump:$pkg", now, JUMP_COOLDOWN_MS)
-        ) {
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            StatsStore.record(pkg, "jump", from)
-            Log.i(TAG, "auto-back escape jump: $pkg (from=$from)")
+        // 1) 系统栏与锁屏：状态栏、导航栏、锁屏界面都归 systemui
+        if (pkg == "android" || pkg == "com.android.systemui") {
+            if (isScreenLockedOrOff()) {
+                // 锁屏：记住"当前 App 被盖住了"，解锁回来就是一次温启动
+                wakeupPending = true
+                endSession("lock")
+            }
+            // 下拉通知栏、调音量：用户只是临时看了眼面板，会话必须活着。
+            // 否则开屏广告期间顺手拉一下通知栏，这次广告就再也跳不掉了。
+            return
         }
 
-        // 2. 广告 SDK 全屏页关闭
-        if (AppPrefs.adActivityEnabled) {
-            val activity = e.className?.toString()
-            if (activity != null && RuleEngine.isAdActivity(activity) &&
-                shouldFire("close:$pkg:$activity", now, CLICK_COOLDOWN_MS)
+        // 2) 自己的界面：会话直接作废，用户已经回到清屏了
+        if (pkg == packageName) {
+            endSession("self")
+            return
+        }
+
+        // 3) 系统弹层（权限框、安装器、系统 Dialog）：既不算前台切换，也不打断会话。
+        //    这里必须是精确名单，不能用 com.android. 前缀——那样会把 Chrome 也算进来。
+        if (isTransientWindow(pkg) || isSystemClass(cls)) return
+
+        // 4) 包名变了 = 新的一次前台切换
+        if (pkg != lastForegroundPkg) {
+            val from = lastForegroundPkg
+            lastForegroundPkg = pkg
+            endSession("switch")
+
+            // 4.1 误触跳转拦截：落地页属于名单 -> 自动返回
+            if (AppPrefs.autoBackEnabled && RuleEngine.isJumpTarget(pkg) &&
+                shouldFire("jump:" + pkg, now, JUMP_COOLDOWN_MS)
+            ) {
+                performGlobalAction(GLOBAL_ACTION_BACK)
+                StatsStore.record(pkg, "jump", from)
+                Log.i(TAG, "auto-back escape jump: " + pkg + " (from=" + from + ")")
+                return
+            }
+
+            if (isIgnoredPkg(pkg)) {
+                wakeupPending = false
+                return
+            }
+
+            // 4.2 广告 SDK 全屏页：直接关掉，不必等会话
+            if (AppPrefs.adActivityEnabled && cls != null && RuleEngine.isAdActivity(cls) &&
+                shouldFire("close:" + pkg + ":" + cls, now, CLICK_OK_COOLDOWN_MS)
             ) {
                 if (!clickCloseButton()) performGlobalAction(GLOBAL_ACTION_BACK)
                 StatsStore.record(pkg, "close", from)
-                Log.i(TAG, "closed ad activity: $activity")
+                Log.i(TAG, "closed ad activity: " + cls)
+                return
             }
+
+            startSession(pkg, false)
+            return
         }
 
-        // 3. 开屏广告跳过（窗口切换时立即扫一次，随后再重扫几次）
-        scanForSkip(pkg, now)
-        scheduleRescans(pkg)
-    }
-
-    private fun handleWindowContent(e: AccessibilityEvent) {
-        // 部分 ROM 的内容变化事件不带包名，此时退回当前前台包名，
-        // 否则开屏广告在 WebView 里刷新时（最常见的场景）会被直接丢掉。
-        val pkg = e.packageName?.toString() ?: lastForegroundPkg
-        if (pkg.isBlank()) return
-        if (isIgnoredPkg(pkg)) return
-        scanForSkip(pkg, System.currentTimeMillis())
-    }
-
-    // ---------- 开屏跳过 ----------
-
-    private fun scanForSkip(pkg: String, now: Long) {
-        if (!AppPrefs.splashSkipEnabled) return
-        val last = cooldowns["scan:$pkg"] ?: 0L
-        if (now - last < SCAN_INTERVAL_MS) return
-        cooldowns["scan:$pkg"] = now
-
-        // 0.7：不再要求 rootInActiveWindow 的包名等于事件包名。
-        // 广告 SDK（穿山甲等）经常在独立窗口或独立进程里渲染开屏页，
-        // 此时 root 包名与宿主 Activity 包名不同，旧逻辑会直接 return 导致漏拦。
-        val node = findSkipNodeInAnyWindow(pkg)
-        val scannedRoot = rootInActiveWindow
-        if (node == null) {
-            // 诊断：记录当前界面里所有可见且有文字的控件，便于排查识别失败
-            val r = scannedRoot
-            if (AppPrefs.diagnosticsEnabled && r != null) {
-                StatsStore.recordDiag(pkg, "no-skip-node", dumpVisibleTexts(r))
+        // 5) 同一个包：先看是不是锁屏解锁后的温启动
+        if (wakeupPending && !isScreenLockedOrOff()) {
+            wakeupPending = false
+            if (!isIgnoredPkg(pkg)) {
+                Log.i(TAG, "warm start of " + pkg + ", reopen skip session")
+                endSession("warm-start")
+                startSession(pkg, true)
             }
             return
         }
-        val text = node.text?.toString() ?: node.contentDescription?.toString() ?: ""
-        tryClick(pkg, node, text, RuleEngine.skipDelayMs(text))
+
+        // 6) 同包内换了 Activity，会话保持：很多 App 是先起主界面再拉起广告页
+        val s = session
+        if (s != null && s.pkg == pkg) {
+            // 6.1 广告 SDK 的全屏 Activity 往往在主界面之后才被拉起，
+            //     所以要在这个分支也认一次，不能只在跨包切换时认。
+            if (AppPrefs.adActivityEnabled && cls != null && RuleEngine.isAdActivity(cls) &&
+                shouldFire("close:" + pkg + ":" + cls, now, CLICK_OK_COOLDOWN_MS)
+            ) {
+                if (!clickCloseButton()) performGlobalAction(GLOBAL_ACTION_BACK)
+                StatsStore.record(pkg, "close", pkg)
+                Log.i(TAG, "closed ad activity in-package: " + cls)
+                endSession("ad-activity")
+                return
+            }
+            scheduleRescan(s, 150L)
+        }
     }
 
-    /**
-     * 开屏广告刚出现时，rootInActiveWindow 常常还是旧窗口或直接为 null，
-     * 单次扫描容易错过。这里在窗口切换后按递增间隔重扫几次（0.7 新增）。
-     */
-    private fun scheduleRescans(pkg: String) {
-        for (delay in longArrayOf(120L, 350L, 700L, 1200L, 2000L)) {
+    private fun handleWindowContent() {
+        // 快速路径：content-changed 是所有事件里最密集的，没有会话时
+        // 连包名都不取，直接返回。
+        val s = session ?: return
+        if (s.done) return
+        scanNow(s)
+    }
+
+    // ---------- 会话生命周期 ----------
+
+    private fun startSession(pkg: String, warm: Boolean) {
+        if (!AppPrefs.splashSkipEnabled) return
+        val s = Session(pkg, warm)
+        session = s
+        Log.i(TAG, "skip session start: " + pkg + " warm=" + warm)
+
+        // 立刻扫一次，开屏广告的跳过按钮往往在窗口事件后 100ms 内就出现
+        scanNow(s)
+
+        // 递增间隔补扫：rootInActiveWindow 在切换动画期间可能还是旧窗口
+        val delays = longArrayOf(150L, 400L, 800L, 1500L, 2500L, 4000L)
+        for (d in delays) {
             handler.postDelayed({
                 try {
-                    if (AppPrefs.splashSkipEnabled && lastForegroundPkg == pkg) {
-                        scanForSkip(pkg, System.currentTimeMillis())
-                    }
+                    if (session === s) scanNow(s)
                 } catch (t: Throwable) {
                     Log.w(TAG, "rescan", t)
                 }
-            }, delay)
+            }, d)
         }
+
+        // 会话到期自动关闭：超过开屏时段就不再认"跳过"
+        handler.postDelayed({
+            try {
+                if (session === s) endSession("timeout")
+            } catch (t: Throwable) {
+                Log.w(TAG, "session timeout", t)
+            }
+        }, RuleEngine.SPLASH_WINDOW_MS)
+    }
+
+    private fun endSession(reason: String) {
+        val s = session ?: return
+        session = null
+        Log.i(TAG, "skip session end: " + s.pkg + " reason=" + reason + " scans=" + s.scanCount)
+    }
+
+    private fun scheduleRescan(s: Session, delay: Long) {
+        handler.postDelayed({
+            try {
+                if (session === s) scanNow(s)
+            } catch (t: Throwable) {
+                Log.w(TAG, "rescan", t)
+            }
+        }, delay)
+    }
+
+    // ---------- 扫描与点击 ----------
+
+    private fun scanNow(s: Session) {
+        if (session !== s) return
+        if (s.done) return
+        if (!AppPrefs.splashSkipEnabled) return
+
+        val now = System.currentTimeMillis()
+        val throttle = if (s.scanCount < FAST_SCAN_COUNT) SCAN_THROTTLE_MS else LATE_SCAN_THROTTLE_MS
+        if (now - s.lastScanAt < throttle) return
+        s.lastScanAt = now
+        s.scanCount++
+
+        val node = findSkipNodeInAnyWindow(s)
+        if (node == null) {
+            if (AppPrefs.diagnosticsEnabled && s.scanCount <= 3) {
+                val root = safeRoot()
+                if (root != null) StatsStore.recordDiag(s.pkg, "no-skip-node", dumpVisibleTexts(root))
+            }
+            return
+        }
+        tryClick(s, node)
+    }
+
+    /**
+     * 在所有窗口里找跳过控件。
+     *
+     * 开屏广告常由广告 SDK 在独立窗口（甚至独立进程）里渲染，
+     * rootInActiveWindow 拿到的可能不是广告那一层，所以活动窗口找不到时
+     * 还要遍历窗口列表。
+     */
+    private fun findSkipNodeInAnyWindow(s: Session): AccessibilityNodeInfo? {
+        val active = safeRoot()
+        if (active != null) {
+            findSkipNode(active)?.let { return it }
+        }
+        val list = try { windows } catch (_: Throwable) { null } ?: return null
+        for (w in list) {
+            try {
+                if (!w.isActive && w.root?.packageName?.toString() != s.pkg) continue
+                val r = w.root ?: continue
+                findSkipNode(r)?.let { return it }
+            } catch (_: Throwable) {
+                // 窗口可能随时销毁，忽略
+            }
+        }
+        return null
+    }
+
+    /** 判断跳过控件是否已从界面上消失（= 广告真的被跳过了） */
+    private fun skipGone(s: Session): Boolean = findSkipNodeInAnyWindow(s) == null
+
+    /**
+     * 查找"跳过"控件（0.8 重写）。
+     *
+     * 命中条件按顺序：
+     * 1. 文案命中白名单且不命中黑名单（含去掉分隔符/零宽字符后的宽松匹配）；
+     * 2. 或 view id 含 skip（文案不得命中黑名单，防 "跳过片头" 这类 id）；
+     * 3. 或开屏场景下命中"关闭/×"补充文案（且位于右上角）。
+     *
+     * 命中后优先返回形态合格（小角标）且能找到可点击祖先的控件；
+     * 形态不合格的先记作兜底候选，遍历结束还没有更好的才用它。
+     */
+    private fun findSkipNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var count = 0
+        var fallback: AccessibilityNodeInfo? = null
+
+        while (stack.isNotEmpty() && count < MAX_TRAVERSE) {
+            val n = stack.removeLast()
+            count++
+
+            val r = Rect()
+            n.getBoundsInScreen(r)
+            // 不用 isVisibleToUser 剪枝：开屏广告刚出现的一两帧里系统还没算完
+            // 可见性，会被判成不可见，而这时恰恰是最佳点击时机。
+            val usable = n.isVisibleToUser || (!r.isEmpty && r.width() > 0 && r.height() > 0)
+            if (usable) {
+                val text = n.text?.toString()
+                val desc = n.contentDescription?.toString()
+                val id = n.viewIdResourceName
+                val label = labelOf(text, desc)
+
+                val byText = label.isNotEmpty() && RuleEngine.isSkipText(label)
+                val byId = RuleEngine.isSkipId(id) && !RuleEngine.isExcludedText(label)
+                val byClose = label.isNotEmpty() && RuleEngine.isSplashCloseText(label) && inTopRight(r)
+
+                if (byText || byId || byClose) {
+                    // 必须存在"可点击且尺寸合理"的祖先：纯文字节点点它没意义，
+                    // 手势点它反而可能落到背后的整屏容器上，等于点广告。
+                    if (clickableChain(n) != null) {
+                        if (RuleEngine.isPlausibleButton(r.width(), r.height(), screenW, screenH)) {
+                            return n
+                        }
+                        if (fallback == null) fallback = n
+                    }
+                }
+
+                // 文案被拆成多个子节点的场景："跳" + "过"、"跳过" + "3s"
+                if (fallback == null && n.childCount in 2..4) {
+                    val texts = collectChildLabels(n)
+                    if (texts != null && RuleEngine.isCompositeSkipText(texts) && clickableChain(n) != null) {
+                        if (RuleEngine.isPlausibleButton(r.width(), r.height(), screenW, screenH)) return n
+                        fallback = n
+                    }
+                }
+            }
+
+            for (i in 0 until n.childCount) {
+                n.getChild(i)?.let { stack.add(it) }
+            }
+        }
+        return fallback
+    }
+
+    /** 收集容器的直接子节点文案；有任何空子节点或总长过大就放弃拼接 */
+    private fun collectChildLabels(parent: AccessibilityNodeInfo): List<String>? {
+        val out = ArrayList<String>(parent.childCount)
+        var total = 0
+        for (i in 0 until parent.childCount) {
+            val c = parent.getChild(i) ?: return null
+            val t = labelOf(c.text?.toString(), c.contentDescription?.toString())
+            if (t.isEmpty()) return null
+            total += t.length
+            if (total > 24) return null
+            out.add(t)
+        }
+        return if (out.size >= 2) out else null
+    }
+
+    /**
+     * 执行跳过（0.8 重写）。
+     *
+     * 每个控件最多尝试两次：第一次 ACTION_CLICK，400ms 后仍在则用手势再来一次。
+     * 只有确认控件消失才计入统计，避免"点了但没关"的虚高数字。
+     */
+    private fun tryClick(s: Session, node: AccessibilityNodeInfo) {
+        val okKey = "ok:skip:" + s.pkg
+        val now = System.currentTimeMillis()
+        // 冷却判断必须排在消耗尝试次数之前，否则冷却期内白白烧掉一次机会
+        if (now - (cooldowns[okKey] ?: 0L) < CLICK_OK_COOLDOWN_MS) return
+
+        val key = clickKey(node)
+        val tried = s.attempts[key] ?: 0
+        if (tried >= MAX_CLICK_ATTEMPTS) return
+        s.attempts[key] = tried + 1
+
+        val bounds = Rect()
+        node.getBoundsInScreen(bounds)
+        val label = labelOf(node.text?.toString(), node.contentDescription?.toString())
+
+        if (tried == 0) {
+            val clicked = actionClick(node)
+            if (!clicked) {
+                if (bounds.isEmpty) {
+                    Log.i(TAG, "skip: no click path yet " + s.pkg + " text=" + label)
+                    return
+                }
+                if (!safeTap(node)) return
+            }
+        } else {
+            if (bounds.isEmpty) return
+            if (!safeTap(node)) return
+        }
+
+        Log.i(TAG, "skip: click attempt " + (tried + 1) + " on " + s.pkg + " text=" + label)
+
+        handler.postDelayed({
+            try {
+                verify(s, key, label, tried == 0)
+            } catch (t: Throwable) {
+                Log.w(TAG, "verify skip", t)
+            }
+        }, CLICK_RETRY_DELAY_MS)
+    }
+
+    private fun verify(s: Session, key: String, label: String, firstRound: Boolean) {
+        if (session !== s) return
+        if (skipGone(s)) {
+            s.done = true
+            cooldowns["ok:skip:" + s.pkg] = System.currentTimeMillis()
+            StatsStore.record(s.pkg, "skip")
+            Log.i(TAG, "skip succeeded: " + s.pkg + " text=" + label + " how=" + (if (firstRound) "accessibility" else "gesture"))
+            endSession("success")
+            return
+        }
+        val tried = s.attempts[key] ?: 0
+        if (tried < MAX_CLICK_ATTEMPTS) {
+            // 交给下一轮扫描，用剩余次数重试
+            scheduleRescan(s, 120L)
+        } else {
+            Log.i(TAG, "skip: give up on this widget " + s.pkg + " text=" + label)
+            if (AppPrefs.diagnosticsEnabled) {
+                val root = safeRoot()
+                if (root != null) StatsStore.recordDiag(s.pkg, "click-no-effect", dumpVisibleTexts(root))
+            }
+        }
+    }
+
+    // ---------- 广告页关闭 ----------
+
+    private fun clickCloseButton(): Boolean {
+        val root = safeRoot() ?: return false
+        val stack = ArrayDeque<AccessibilityNodeInfo>()
+        stack.add(root)
+        var count = 0
+        while (stack.isNotEmpty() && count < MAX_TRAVERSE) {
+            val n = stack.removeLast()
+            count++
+            val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
+            val hit = (label.isNotEmpty() && RuleEngine.isCloseText(label)) ||
+                RuleEngine.isCloseId(n.viewIdResourceName)
+            if (hit && n.isVisibleToUser && clickNode(n)) return true
+            for (i in 0 until n.childCount) {
+                n.getChild(i)?.let { stack.add(it) }
+            }
+        }
+        return false
+    }
+
+    // ---------- 点击执行 ----------
+
+    /**
+     * 从节点自身向上找到第一个"可点击且尺寸合理"的祖先（含自身）。
+     *
+     * 尺寸上限是必须的：广告页常给整屏容器加 clickable，点它等于点广告本身，
+     * 会直接跳转到落地页。找不到合格祖先时返回 null，调用方退化成手势点控件自身。
+     */
+    private fun clickableChain(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+        if (node.isClickable && ancestorSizeOk(node)) return node
+        var p: AccessibilityNodeInfo? = node.parent
+        var depth = 0
+        while (p != null && depth < MAX_ANCESTOR_DEPTH) {
+            if (p.isClickable && ancestorSizeOk(p)) return p
+            p = p.parent
+            depth++
+        }
+        return null
+    }
+
+    /** 祖先尺寸校验：超过屏宽 85% 或屏高 35% 就认为它是容器而不是按钮 */
+    private fun ancestorSizeOk(n: AccessibilityNodeInfo): Boolean {
+        if (screenW <= 0f || screenH <= 0f) return true
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        if (r.isEmpty) return true
+        return r.width() <= screenW * MAX_CLICK_W_RATIO && r.height() <= screenH * MAX_CLICK_H_RATIO
+    }
+
+    /** 只走无障碍动作（含向上找可点击祖先），不做手势 */
+    private fun actionClick(node: AccessibilityNodeInfo): Boolean {
+        try { node.refresh() } catch (_: Throwable) { }
+        if (node.isClickable && ancestorSizeOk(node) &&
+            node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        ) return true
+        var p: AccessibilityNodeInfo? = node.parent
+        var depth = 0
+        while (p != null && depth < MAX_ANCESTOR_DEPTH) {
+            if (p.isClickable && ancestorSizeOk(p) &&
+                p.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ) return true
+            p = p.parent
+            depth++
+        }
+        return false
+    }
+
+    /**
+     * 手势点击前的安全闸。
+     *
+     * 手势会真的把触摸事件投到屏幕上，投错位置就是一次误触，所以比无障碍动作
+     * 苛刻：刷新快照、必须对用户可见、中心点必须真的落在屏幕内。
+     */
+    private fun safeTap(node: AccessibilityNodeInfo): Boolean {
+        try { node.refresh() } catch (_: Throwable) { }
+        if (!node.isVisibleToUser) return false
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        if (r.isEmpty) return false
+        if (screenW > 0f && screenH > 0f) {
+            val cx = r.exactCenterX()
+            val cy = r.exactCenterY()
+            if (cx <= 0f || cy <= 0f || cx >= screenW || cy >= screenH) return false
+        }
+        return tap(r.exactCenterX(), r.exactCenterY())
+    }
+
+    /** 无障碍动作失败时的兜底：先动作，动作不行再手势 */
+    private fun clickNode(node: AccessibilityNodeInfo): Boolean {
+        if (actionClick(node)) return true
+        return safeTap(node)
+    }
+
+    private fun tapCenter(r: Rect): Boolean =
+        tap(r.exactCenterX(), r.exactCenterY())
+
+    private fun tap(x: Float, y: Float): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+        val path = Path()
+        path.moveTo(x, y)
+        val gesture = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .build()
+        return try {
+            dispatchGesture(gesture, null, null)
+        } catch (t: Throwable) {
+            Log.w(TAG, "dispatchGesture failed", t)
+            false
+        }
+    }
+
+    // ---------- 工具 ----------
+
+    private fun safeRoot(): AccessibilityNodeInfo? =
+        try { rootInActiveWindow } catch (_: Throwable) { null }
+
+    private fun labelOf(text: String?, desc: String?): String {
+        if (!text.isNullOrBlank()) return text.trim()
+        if (!desc.isNullOrBlank()) return desc.trim()
+        return ""
+    }
+
+    /**
+     * 控件指纹：类名 + id + 屏幕矩形，用于"同一个控件最多试两次"。
+     *
+     * 刻意不含文案：开屏按钮的文案会随倒计时变化（"跳过 5" -> "跳过 4"），
+     * 带上文案会让每次重扫都认为是一个新控件，重试次数永远用不完。
+     */
+    private fun clickKey(n: AccessibilityNodeInfo): String {
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        val id = n.viewIdResourceName ?: ""
+        val cls = n.className?.toString() ?: ""
+        return cls + "|" + id + "|" + r.left + "," + r.top + "," + r.right + "," + r.bottom
+    }
+
+    private fun inTopRight(r: Rect): Boolean =
+        screenW > 0f && screenH > 0f && r.left > screenW * 0.5f && r.top < screenH * 0.5f
+
+    /**
+     * 系统自带的弹窗类名（Dialog / PopupWindow / Toast 之类）。
+     *
+     * 这类窗口会在应用之上短暂出现，用户并没有离开，所以既不算前台切换，
+     * 也不能打断开屏会话。三方应用的 Activity 不会以这两个前缀开头。
+     */
+    private fun isSystemClass(cls: String?): Boolean {
+        if (cls == null) return false
+        return cls.startsWith("android.") || cls.startsWith("androidx.")
+    }
+
+    private fun isScreenLockedOrOff(): Boolean {
+        return try {
+            (keyguard != null && keyguard!!.isKeyguardLocked) ||
+                (power != null && !power!!.isInteractive)
+        } catch (t: Throwable) {
+            false
+        }
+    }
+
+    private fun shouldFire(key: String, now: Long, interval: Long): Boolean {
+        val last = cooldowns[key] ?: 0L
+        if (now - last < interval) return false
+        cooldowns[key] = now
+        if (cooldowns.size > 64) {
+            cooldowns.entries.removeAll { now - it.value > 60_000L }
+        }
+        return true
+    }
+
+    /** 系统弹层：出现在任何应用之上，不代表用户离开了原应用 */
+    private fun isTransientWindow(pkg: String): Boolean {
+        return pkg == "com.android.permissioncontroller" ||
+            pkg == "com.google.android.permissioncontroller" ||
+            pkg == "com.android.packageinstaller" ||
+            pkg == "com.google.android.packageinstaller" ||
+            pkg == "com.lbe.security.miui"
+    }
+
+    private fun isIgnoredPkg(pkg: String): Boolean {
+        return pkg == packageName || pkg == "com.android.systemui" ||
+            pkg.startsWith("com.android.") || pkg == "com.miui.home"
     }
 
     /** 收集当前界面可见控件的文本/id 摘要（诊断用，最多 60 条） */
@@ -175,241 +687,15 @@ class AdAccessibilityService : AccessibilityService() {
             val n = stack.removeLast()
             count++
             if (n.isVisibleToUser) {
-                val text = n.text?.toString()
-                val desc = n.contentDescription?.toString()
+                val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
                 val id = n.viewIdResourceName
-                val label = when {
-                    !text.isNullOrBlank() && text.length <= 40 -> text
-                    !desc.isNullOrBlank() && desc.length <= 40 -> desc
-                    else -> null
-                }
-                if (label != null || id != null) {
+                if (label.isNotEmpty() || id != null) {
                     val cls = n.className?.toString()?.substringAfterLast(".") ?: "?"
-                    out.add(cls + "|" + (label ?: "") + "|" + (id ?: "") + "|click=" + n.isClickable)
+                    out.add(cls + "|" + label.take(40) + "|" + (id ?: "") + "|click=" + n.isClickable)
                 }
             }
             for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
         }
         return out
-    }
-
-    /**
-     * 执行跳过。核心策略（0.7 重写）：
-     *
-     * 1. 冷却只在"确认生效"后才记，失败不做长冷却——开屏广告只有 3~5 秒，
-     *    旧的 2500ms 预占冷却一旦碰上点击失败就等于整屏放弃。
-     * 2. 三层递进：无障碍 ACTION_CLICK -> 真实手势点击坐标 -> 短延迟重试。
-     *    大量开屏广告把按钮画在 WebView/自绘层，ACTION_CLICK 返回 true 但
-     *    页面毫无反应，只有触摸事件才生效。
-     * 3. 每层之后复查控件是否消失，只有消失才计入统计，避免"点了但没关"
-     *    的虚高数字。
-     */
-    private fun tryClick(pkg: String, node: AccessibilityNodeInfo, text: String, @Suppress("UNUSED_PARAMETER") delayMs: Long) {
-        val now = System.currentTimeMillis()
-        val okKey = "ok:skip:$pkg"
-        if (now - (cooldowns[okKey] ?: 0L) < CLICK_COOLDOWN_MS) return
-        val tryKey = "try:skip:$pkg"
-        if (now - (cooldowns[tryKey] ?: 0L) < 250L) return
-        cooldowns[tryKey] = now
-
-        val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-
-        // 第 1 层：标准无障碍点击
-        val clicked = clickNode(node)
-        if (!clicked && bounds.isEmpty) {
-            Log.i(TAG, "skip: no click path yet: $pkg text=\"$text\"")
-            return
-        }
-
-        // 第 2 层：300ms 后复查，未生效则用真实手势补一次
-        handler.postDelayed({
-            try {
-                if (skipGone(pkg)) {
-                    markSkipOk(pkg, okKey, text, "accessibility")
-                    return@postDelayed
-                }
-                if (bounds.isEmpty) return@postDelayed
-                if (!tap(bounds.exactCenterX().toFloat(), bounds.exactCenterY().toFloat())) {
-                    Log.i(TAG, "skip: gesture dispatch failed: $pkg")
-                    return@postDelayed
-                }
-                // 第 3 层：手势后再复查一次，仍未生效就交给下一轮扫描重试
-                handler.postDelayed({
-                    try {
-                        if (skipGone(pkg)) markSkipOk(pkg, okKey, text, "gesture")
-                        else Log.i(TAG, "skip: still visible after tap, will retry: $pkg")
-                    } catch (t: Throwable) {
-                        Log.w(TAG, "verify gesture skip", t)
-                    }
-                }, 400L)
-            } catch (t: Throwable) {
-                Log.w(TAG, "verify accessibility skip", t)
-            }
-        }, 300L)
-    }
-
-    /**
-     * 在所有窗口里找跳过控件（0.7 新增，也是本次修复的关键）。
-     *
-     * 开屏广告常由广告 SDK 在独立窗口（甚至独立进程）里渲染，
-     * rootInActiveWindow 拿到的可能不是广告那一层。因此：
-     * 1. 先扫活动窗口；
-     * 2. 再遍历 windows 里其余可交互窗口；
-     * 3. 只接受 isActive 或包名等于前台包的窗口，避免在分屏/悬浮窗里
-     *    误点其他应用的"跳过片头"。
-     */
-    private fun findSkipNodeInAnyWindow(pkg: String = lastForegroundPkg): AccessibilityNodeInfo? {
-        val active = try { rootInActiveWindow } catch (_: Throwable) { null }
-        if (active != null) {
-            findSkipNode(active)?.let { return it }
-        }
-        val list = try { windows } catch (_: Throwable) { null } ?: return null
-        for (w in list) {
-            try {
-                if (!w.isActive && w.root?.packageName?.toString() != pkg) continue
-                val r = w.root ?: continue
-                findSkipNode(r)?.let { return it }
-            } catch (_: Throwable) {
-                // 窗口可能随时销毁，忽略
-            }
-        }
-        return null
-    }
-
-    /** 判断跳过控件是否已从界面上消失（= 广告真的被跳过了） */
-    private fun skipGone(pkg: String): Boolean = findSkipNodeInAnyWindow(pkg) == null
-
-    private fun markSkipOk(pkg: String, okKey: String, text: String, how: String) {
-        cooldowns[okKey] = System.currentTimeMillis()
-        StatsStore.record(pkg, "skip")
-        Log.i(TAG, "skip succeeded via $how: $pkg text=\"$text\"")
-    }
-
-    /**
-     * 查找"跳过"控件。
-     *
-     * 0.7 修复三个实际拦截失败的原因：
-     * 1. 原来 `if (!n.isVisibleToUser) continue` 会连带跳过整棵子树——父容器
-     *    被判不可见时，里面可见的按钮也扫不到（WebView/自绘容器常见）。
-     *    现在只跳过当前节点自身的匹配，子节点继续遍历。
-     * 2. 原来只看 text，不看 contentDescription。很多广告按钮只把文案放在
-     *    contentDescription 里。
-     * 3. 保留第一轮命中即返回；同时记录未命中时的界面快照，供诊断用。
-     */
-    private fun findSkipNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.add(root)
-        var count = 0
-        var firstHit: AccessibilityNodeInfo? = null
-        while (stack.isNotEmpty() && count < MAX_TRAVERSE) {
-            val n = stack.removeLast()
-            count++
-            val text = n.text?.toString()
-            val desc = n.contentDescription?.toString()
-            val byText = (!text.isNullOrBlank() && RuleEngine.isSkipText(text)) ||
-                (!desc.isNullOrBlank() && RuleEngine.isSkipText(desc))
-            val byId = RuleEngine.isSkipId(n.viewIdResourceName)
-            if (byText || byId) {
-                // 0.7：不再强制 isVisibleToUser。开屏广告刚出现的一两帧里，
-                // 系统还没完成可见性计算，控件会被判成"不可见"，而这时恰恰
-                // 是最佳点击时机。改为：有屏幕坐标且非零尺寸就认为是可见的。
-                val r = Rect()
-                n.getBoundsInScreen(r)
-                val usable = n.isVisibleToUser || (!r.isEmpty && r.width() > 0 && r.height() > 0)
-                if (usable) {
-                    // 可点击的优先直接返回；否则先记下来（可能是文本子节点，父容器才可点）
-                    if (clickableChain(n) != null) return n
-                    if (firstHit == null) firstHit = n
-                }
-            }
-            // 无论本节点是否命中/可见，都继续下探子节点
-            for (i in 0 until n.childCount) {
-                n.getChild(i)?.let { stack.add(it) }
-            }
-        }
-        return firstHit
-    }
-
-    /** 从节点自身向上找到第一个可点击祖先（含自身），找不到返回 null */
-    private fun clickableChain(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        if (node.isClickable) return node
-        var p: AccessibilityNodeInfo? = node.parent
-        var depth = 0
-        while (p != null && depth < MAX_ANCESTOR_DEPTH) {
-            if (p.isClickable) return p
-            p = p.parent
-            depth++
-        }
-        return null
-    }
-
-    // ---------- 广告页关闭 ----------
-
-    private fun clickCloseButton(): Boolean {
-        val root = rootInActiveWindow ?: return false
-        val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.add(root)
-        var count = 0
-        while (stack.isNotEmpty() && count < MAX_TRAVERSE) {
-            val n = stack.removeLast()
-            count++
-            val text = n.text?.toString()
-            val desc = n.contentDescription?.toString()
-            val hit = (text != null && RuleEngine.isCloseText(text)) ||
-                (desc != null && RuleEngine.isCloseText(desc)) ||
-                RuleEngine.isCloseId(n.viewIdResourceName)
-            if (hit && n.isVisibleToUser && clickNode(n)) return true
-            for (i in 0 until n.childCount) {
-                n.getChild(i)?.let { stack.add(it) }
-            }
-        }
-        return false
-    }
-
-    // ---------- 点击执行 ----------
-
-    private fun clickNode(node: AccessibilityNodeInfo): Boolean {
-        // 节点可能已失效（界面刚刷新），先 refresh 一次再点
-        try { node.refresh() } catch (_: Throwable) { }
-        if (node.isClickable && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-        var p: AccessibilityNodeInfo? = node.parent
-        var depth = 0
-        while (p != null && depth < MAX_ANCESTOR_DEPTH) {
-            if (p.isClickable && p.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return true
-            p = p.parent
-            depth++
-        }
-        val r = Rect()
-        node.getBoundsInScreen(r)
-        if (r.isEmpty) return false
-        return tap(r.exactCenterX().toFloat(), r.exactCenterY().toFloat())
-    }
-
-    private fun tap(x: Float, y: Float): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
-        val path = Path()
-        path.moveTo(x, y)
-        val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
-            .build()
-        return dispatchGesture(gesture, null, null)
-    }
-
-    // ---------- 工具 ----------
-
-    private fun shouldFire(key: String, now: Long, interval: Long): Boolean {
-        val last = cooldowns[key] ?: 0L
-        if (now - last < interval) return false
-        cooldowns[key] = now
-        if (cooldowns.size > 64) {
-            cooldowns.entries.removeAll { now - it.value > 60_000L }
-        }
-        return true
-    }
-
-    private fun isIgnoredPkg(pkg: String): Boolean {
-        return pkg == packageName || pkg == "com.android.systemui" ||
-            pkg.startsWith("com.android.") || pkg == "com.miui.home"
     }
 }
