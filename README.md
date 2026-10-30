@@ -1,4 +1,4 @@
-# 清屏 QingPing 0.7
+# 清屏 QingPing 0.9
 
 一款完全本地运行的安卓广告拦截工具：通过无障碍服务自动关闭其他应用的开屏广告、常见广告 SDK 全屏页，并对误触跳转做自动返回兜底。所有拦截行为按应用统计，数据仅保存在本机，不联网、不上传。
 
@@ -9,6 +9,7 @@
 | 开屏广告自动跳过 | 识别「跳过 / Skip / 跳过 3」等控件，文本、内容描述、控件 id 多通道匹配。**识别即点**，不等待倒计时（等待会让广告播完） | 开 |
 | 广告 SDK 全屏页关闭 | 按类名前缀识别穿山甲、优量汇、快手、AdMob 等约 20 家广告 SDK 的全屏页，先找关闭按钮，找不到才按返回键 | 开 |
 | 误触跳转自动返回 | 广告把用户拉到应用商店等名单内应用时自动按返回键。名单制，用户可自由勾选 | 关 |
+| 主界面总览 | 顶部渐变卡显示运行状态与今日/累计拦截数；下方近 7 天趋势柱状图、按应用排行（图标 + 次数 + 占比）；深浅色自动跟随系统 | — |
 | 按应用统计 | 累计/今日/规则分布，JSON 文件本地持久化，支持复制导出、一键清空 | — |
 | 识别诊断 | 开启后记录未命中时的界面控件快照（类名/文案/id/可点击性），主界面可查看并复制，用于排查"某个 App 没跳过" | 关 |
 | 开机恢复与掉线提醒 | 服务由系统绑定，开机自动恢复；异常掉线时发通知提醒（BootReceiver 不主动启动服务） | — |
@@ -21,7 +22,7 @@
    - 事件类型：`typeWindowStateChanged`、`typeWindowContentChanged`，`notificationTimeout=50`（毫秒）
    - 读取界面：`canRetrieveWindowContent="true"`
    - 手势点击兜底：`canPerformGestures="true"`
-   - 标志位：`flagReportViewIds`、`flagRetrieveInteractiveWindows`、`flagIncludeNotImportantViews`、`flagRequestEnhancedWebAccessibility`、`flagRequestFilterKeyEvents`
+   - 标志位：`flagReportViewIds`、`flagRetrieveInteractiveWindows`、`flagIncludeNotImportantViews`、`flagRequestEnhancedWebAccessibility`
    - 反馈类型：`feedbackGeneric`
    在系统设置里关闭后，所有拦截立即停止，且应用不能自行重新开启。
 

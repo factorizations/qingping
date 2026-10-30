@@ -8,11 +8,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.LinkedHashMap
 import java.util.Locale
 
-/** 单个应用的拦截统计 */
+/**
+ * 单个应用的拦截统计。
+ *
+ * days 是按天历史（key 为 "yyyy-MM-dd"，value 为该天次数，只保留最近 30 个日期），
+ * 供主界面的 7 天趋势柱状图使用；total / today 仍分别是累计口径与今日口径。
+ */
 class AppStat(
     val pkg: String,
     var total: Int = 0,
@@ -20,7 +26,8 @@ class AppStat(
     var todayKey: String = "",
     var lastAt: Long = 0L,
     var lastFrom: String = "",
-    val rules: MutableMap<String, Int> = LinkedHashMap()
+    val rules: MutableMap<String, Int> = LinkedHashMap(),
+    val days: MutableMap<String, Int> = LinkedHashMap()
 )
 
 /**
@@ -29,9 +36,16 @@ class AppStat(
  *
  * 统计口径：记录的是"拦截动作已执行"，不代表广告必然被关闭
  * （界面变化验证结果见事件 reason 字段）。
+ *
+ * 按天历史：每次 record 会累加到 AppStat.days[todayKey]，只保留最近
+ * KEEP_DAYS 天，供 dailyTotals / dailyLabels 画出 7 天趋势。
  */
 object StatsStore {
     private const val TAG = "QingPing"
+
+    /** 按天历史保留的天数（含今天） */
+    private const val KEEP_DAYS = 30
+
     private val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
     private lateinit var file: File
 
@@ -54,6 +68,11 @@ object StatsStore {
         if (s.todayKey != today) { s.todayKey = today; s.today = 0 }
         s.total += 1
         s.today += 1
+        s.days.merge(today, 1, Int::plus)
+        if (s.days.size > KEEP_DAYS) {
+            val cutoff = cutoffKey(KEEP_DAYS)
+            s.days.keys.removeAll { it < cutoff }
+        }
         s.lastAt = System.currentTimeMillis()
         s.lastFrom = from
         s.rules.merge(ruleId, 1, Int::plus)
@@ -62,8 +81,28 @@ object StatsStore {
         handler.postDelayed(saveRunnable, 2000)
     }
 
+    /**
+     * 读取前先把跨天的 today 归零。
+     *
+     * today 只在 record 时按 todayKey 变化归零，所以"昨天命中、今天没再命中"的应用
+     * 会把昨天的次数一直挂在 today 上，导致今日次数虚高。读的时候统一滚一次即可；
+     * 这里不置 dirty，因为"todayKey 不是今天就是 0"是可重复推导的，重启后照样纠正。
+     */
+    private fun rollToday() {
+        val key = fmt.format(Date())
+        for (s in apps.values) {
+            if (s.todayKey != key) {
+                s.todayKey = key
+                s.today = 0
+            }
+        }
+    }
+
     @Synchronized
-    fun snapshot(): List<AppStat> = apps.values.sortedByDescending { it.total }
+    fun snapshot(): List<AppStat> {
+        rollToday()
+        return apps.values.sortedByDescending { it.total }
+    }
 
     // ---------- 诊断：最近界面快照 ----------
 
@@ -90,7 +129,72 @@ object StatsStore {
     }
 
     @Synchronized fun totalAll(): Int = apps.values.sumOf { it.total }
-    @Synchronized fun totalToday(): Int = apps.values.sumOf { it.today }
+    @Synchronized fun totalToday(): Int {
+        rollToday()
+        return apps.values.sumOf { it.today }
+    }
+
+    // ---------- 按天历史 / 7 天趋势 ----------
+
+    /**
+     * 只保留最近 keep 天时，最早那一天的日期键。
+     * 早于这个键的都该清理（yyyy-MM-dd 的字符串序与时间序一致，可直接比较）。
+     */
+    private fun cutoffKey(keep: Int): String {
+        val cal = Calendar.getInstance()
+        cal.add(Calendar.DAY_OF_YEAR, -(keep - 1))
+        return fmt.format(cal.time)
+    }
+
+    /**
+     * 最近 n 天的日期键，从旧到新，最后一个元素是今天。
+     * 逐日 add(DAY_OF_YEAR, -1) 回退，不用毫秒减法，避免夏令时/时区陷阱。
+     */
+    private fun recentDateKeys(n: Int): List<String> {
+        val cal = Calendar.getInstance()
+        val keys = ArrayList<String>(n)
+        for (i in 0 until n) {
+            keys.add(fmt.format(cal.time))
+            cal.add(Calendar.DAY_OF_YEAR, -1)
+        }
+        keys.reverse()
+        return keys
+    }
+
+    /**
+     * 最近 days 天的拦截总次数，从旧到新，缺失日期补 0，最后一项是今天。
+     * 与 dailyLabels 一一对应，可直接喂给柱状图。
+     */
+    @Synchronized
+    fun dailyTotals(days: Int): List<Int> {
+        val n = if (days > 0) days else 0
+        if (n == 0) return emptyList()
+        val keys = recentDateKeys(n)
+        val out = ArrayList<Int>(n)
+        for (k in keys) {
+            var sum = 0
+            for (s in apps.values) sum += (s.days[k] ?: 0)
+            out.add(sum)
+        }
+        return out
+    }
+
+    /** 与 dailyTotals 一一对应的单字星期标签（日/一/…/六），从旧到新，最后一项是今天 */
+    @Synchronized
+    fun dailyLabels(days: Int): List<String> {
+        val n = if (days > 0) days else 0
+        if (n == 0) return emptyList()
+        val names = arrayOf("日", "一", "二", "三", "四", "五", "六")
+        val cal = Calendar.getInstance()
+        val out = ArrayList<String>(n)
+        for (i in 0 until n) {
+            val idx = (cal.get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, 6)
+            out.add(names[idx])
+            cal.add(Calendar.DAY_OF_YEAR, -1)
+        }
+        out.reverse()
+        return out
+    }
 
     @Synchronized
     fun clear() {
@@ -118,6 +222,9 @@ object StatsStore {
                 val r = JSONObject()
                 for ((k, v) in s.rules) r.put(k, v)
                 o.put("rules", r)
+                val dm = JSONObject()
+                for ((k, v) in s.days) dm.put(k, v)
+                o.put("days", dm)
                 arr.put(o)
             }
             root.put("apps", arr)
@@ -146,6 +253,9 @@ object StatsStore {
             if (!file.exists()) return
             val root = JSONObject(file.readText())
             val arr = root.optJSONArray("apps") ?: return
+            // 旧版 stats.json 没有 days 字段：下面的 optJSONObject 判空即可兼容，
+            // 同时用 todayKey/today 补一条当天历史，避免升级后首日的趋势柱状图显示 0。
+            val cutoff = cutoffKey(KEEP_DAYS)
             for (i in 0 until arr.length()) {
                 val o = arr.getJSONObject(i)
                 val s = AppStat(
@@ -158,6 +268,11 @@ object StatsStore {
                 )
                 val r = o.optJSONObject("rules")
                 if (r != null) for (k in r.keys()) s.rules[k] = r.optInt(k)
+                val dm = o.optJSONObject("days")
+                if (dm != null) for (k in dm.keys()) s.days[k] = dm.optInt(k)
+                if (s.days.isEmpty() && s.today > 0 && s.todayKey >= cutoff) {
+                    s.days[s.todayKey] = s.today
+                }
                 apps[s.pkg] = s
             }
             val darr = root.optJSONArray("diag")
