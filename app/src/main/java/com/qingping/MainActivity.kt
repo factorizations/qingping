@@ -399,6 +399,13 @@ class MainActivity : Activity() {
             AppPrefs.autoBackEnabled
         ) { AppPrefs.autoBackEnabled = it })
 
+        card.addView(Ui.divider(this), dividerParams())
+        card.addView(switchItem(
+            "图片广告盲点兜底",
+            "开屏页整页只有一张图、无障碍读不到任何文字时，点击屏幕右上角。判定条件严格（可见文字不超过 4 个），只在图片广告页生效",
+            AppPrefs.blindTapEnabled
+        ) { AppPrefs.blindTapEnabled = it })
+
         card.addView(Ui.tonalButton(this, "管理跳转返回名单") {
             startActivity(Intent(this, AppPickerActivity::class.java))
         }, LinearLayout.LayoutParams(

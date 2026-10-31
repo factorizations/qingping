@@ -82,6 +82,13 @@ class AdAccessibilityService : AccessibilityService() {
         /** 冷路径的节点预算：广度优先保证上层节点一定在预算内 */
         private const val COLD_TRAVERSE = 700
 
+        /** 盲点兜底：一次会话最多点几次、最早什么时候开始点、两次之间隔多久 */
+        private const val MAX_BLIND_TAPS = 4
+        private const val BLIND_TAP_MIN_DELAY_MS = 1200L
+        private const val BLIND_TAP_COOLDOWN_MS = 900L
+        /** 判定"图片广告页"的可见文字节点上限 */
+        private const val BLANK_TEXT_LIMIT = 4
+
         private const val MAX_TRAVERSE = 1500
         private const val MAX_ANCESTOR_DEPTH = 8
 
@@ -123,6 +130,13 @@ class AdAccessibilityService : AccessibilityService() {
 
         /** 本次扫描允许访问的节点上限 */
         var budget: Int = 0
+        /** 诊断用：这一次扫描里"文案命中了但被规则拒掉"的候选摘要 */
+        var rejected: String? = null
+        /** 诊断用：被拒候选每会话只记一次 */
+        var rejectedLogged: Boolean = false
+        /** 盲点兜底已尝试次数与上次时间 */
+        var blindTaps: Int = 0
+        var lastBlindTapAt: Long = 0L
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -367,11 +381,20 @@ class AdAccessibilityService : AccessibilityService() {
         // 广度优先保证最可能命中跳过按钮的上层节点一定在预算之内。
         s.budget = if (s.hints > 0 || s.scanCount <= COLD_FAST_SCANS) MAX_TRAVERSE else COLD_TRAVERSE
 
+        s.rejected = null
         val node = findSkipNodeInAnyWindow(s)
         if (node == null) {
-            if (AppPrefs.diagnosticsEnabled && s.scanCount <= 3) {
-                val root = safeRoot()
-                if (root != null) StatsStore.recordDiag(s.pkg, "no-skip-node", dumpVisibleTexts(root))
+            tryBlindTap(s)
+            if (AppPrefs.diagnosticsEnabled && s.rejected != null && !s.rejectedLogged) {
+                s.rejectedLogged = true
+                StatsStore.recordDiag(s.pkg, "rejected", listOf("by-rule: " + s.rejected!!))
+            }
+            // 采样 4 次而不是"前 3 次"：广告经常要等应用主界面渲染完再拉取，
+            // 会话开头 400ms 抓到的往往还是空壳，看不到广告页真正的节点。
+            if (AppPrefs.diagnosticsEnabled &&
+                (s.scanCount == 1 || s.scanCount == 4 || s.scanCount == 8 || s.scanCount == 14)
+            ) {
+                StatsStore.recordDiag(s.pkg, "no-skip-node#" + s.scanCount, dumpTree())
             }
             return
         }
@@ -407,6 +430,75 @@ class AdAccessibilityService : AccessibilityService() {
             }
         }
         return null
+    }
+
+    /**
+     * 图片广告的盲点兜底。
+     *
+     * 触发条件刻意收得很紧，宁可漏也不能乱点：
+     * 1. 用户显式开启；
+     * 2. 会话开始 1.2 秒之后（广告得先渲染出来）；
+     * 3. 整个界面可见文字不超过 4 个、且其中没有"跳过"类文案——
+     *    正常应用页面动辄几十个文字节点，这个条件只会在纯图片 / 纯视频
+     *    广告页成立；
+     * 4. 一次会话最多 4 次，两次之间至少隔 900ms。
+     *
+     * 点位默认取屏幕右上角 92% / 5.5%，工信部的开屏广告规范要求
+     * 跳过按钮落在该区域，命中率最高。
+     */
+    private fun tryBlindTap(s: Session) {
+        if (!AppPrefs.blindTapEnabled) return
+        if (s.blindTaps >= MAX_BLIND_TAPS) return
+        if (screenW <= 0f || screenH <= 0f) return
+        val now = System.currentTimeMillis()
+        if (now - s.startedAt < BLIND_TAP_MIN_DELAY_MS) return
+        if (now - s.lastBlindTapAt < BLIND_TAP_COOLDOWN_MS) return
+        if (!looksLikeImageAd()) return
+
+        s.blindTaps++
+        s.lastBlindTapAt = now
+        val x = screenW * AppPrefs.blindTapX
+        val y = screenH * AppPrefs.blindTapY
+        if (!tap(x, y)) return
+        Log.i(TAG, "blind tap #" + s.blindTaps + " " + s.pkg + " @" + x.toInt() + "," + y.toInt())
+    }
+
+    /** 界面是不是"一张图，几乎没有文字"（= 图片 / 视频广告页） */
+    private fun looksLikeImageAd(): Boolean {
+        val acc = IntArray(2)
+        val wins = try { windows } catch (_: Throwable) { null }
+        if (wins != null) {
+            for (w in wins) {
+                try {
+                    val root = w.root ?: continue
+                    val pkg = root.packageName?.toString()
+                    // 状态栏和导航栏自带时间、电量等文字，不能算进广告页
+                    if (pkg == "android" || pkg == "com.android.systemui") continue
+                    scanLabels(root, 0, acc)
+                } catch (_: Throwable) { }
+                if (acc[0] > BLANK_TEXT_LIMIT || acc[1] > 0) return false
+            }
+        } else {
+            val root = safeRoot() ?: return false
+            scanLabels(root, 0, acc)
+        }
+        return acc[0] <= BLANK_TEXT_LIMIT && acc[1] == 0
+    }
+
+    /** 统计可见文字节点数（acc[0]）与其中"跳过"类文案数（acc[1]） */
+    private fun scanLabels(n: AccessibilityNodeInfo, depth: Int, acc: IntArray) {
+        if (acc[0] > BLANK_TEXT_LIMIT || acc[1] > 0) return
+        val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
+        if (label.isNotEmpty() && n.isVisibleToUser) {
+            acc[0]++
+            if (RuleEngine.isSkipText(label)) acc[1]++
+        }
+        if (depth >= 14) return
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            scanLabels(c, depth + 1, acc)
+            if (acc[0] > BLANK_TEXT_LIMIT || acc[1] > 0) return
+        }
     }
 
     /** 判断跳过控件是否已从界面上消失（= 广告真的被跳过了） */
@@ -494,6 +586,14 @@ class AdAccessibilityService : AccessibilityService() {
                             // 有"可点击且尺寸合理"的祖先：ACTION_CLICK 最稳，直接交出去
                             if (plausible) return n
                             if (fallback == null) fallback = n
+                        } else if (!plausible && s != null && s.rejected == null) {
+                            // 文案明明命中，尺寸却超出"小角标"约束，多半是
+                            // 整屏可点击容器带上了"跳过"文案。记下来，下次看诊断就知道
+                            // 不是没找到，而是被形态约束挡了。
+                            s.rejected = "label=" + label.take(24) +
+                                " id=" + (n.viewIdResourceName ?: "-") +
+                                " size=" + r.width() + "x" + r.height() +
+                                " screen=" + screenW.toInt() + "x" + screenH.toInt()
                         } else if (plausible && fallback == null) {
                             // 文案明确是"跳过"、尺寸也是小角标，却在整条祖先链上都找不到
                             // clickable —— 这类按钮很多是自定义 View 直接画出来的，或者
@@ -602,8 +702,7 @@ class AdAccessibilityService : AccessibilityService() {
         } else {
             Log.i(TAG, "skip: give up on this widget " + s.pkg + " text=" + label)
             if (AppPrefs.diagnosticsEnabled) {
-                val root = safeRoot()
-                if (root != null) StatsStore.recordDiag(s.pkg, "click-no-effect", dumpVisibleTexts(root))
+                StatsStore.recordDiag(s.pkg, "click-no-effect", dumpTree())
             }
         }
     }
@@ -797,25 +896,58 @@ class AdAccessibilityService : AccessibilityService() {
             pkg.startsWith("com.android.") || pkg == "com.miui.home"
     }
 
-    /** 收集当前界面可见控件的文本/id 摘要（诊断用，最多 60 条） */
-    private fun dumpVisibleTexts(root: AccessibilityNodeInfo): List<String> {
-        val out = ArrayList<String>(60)
-        val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.add(root)
-        var count = 0
-        while (stack.isNotEmpty() && count < MAX_TRAVERSE && out.size < 60) {
-            val n = stack.removeLast()
-            count++
-            if (n.isVisibleToUser) {
-                val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
-                val id = n.viewIdResourceName
-                if (label.isNotEmpty() || id != null) {
-                    val cls = n.className?.toString()?.substringAfterLast(".") ?: "?"
-                    out.add(cls + "|" + label.take(40) + "|" + (id ?: "") + "|click=" + n.isClickable)
-                }
+    /**
+     * 诊断用：把所有窗口的节点树按层级 dump 成文本。
+     *
+     * 旧版只 dump 活动窗口里"有文案或 id"的可见节点，结果是空手而归——
+     * 一个只有图片、没有文案的开屏广告，dump 出来可能只有三行根容器，
+     * 完全看不出跳过按钮到底存不存在。现在把窗口、层级、坐标、尺寸、
+     * 可点击性全部带上，才能判断"是没有这个控件"还是"有但被规则拒了"。
+     */
+    private fun dumpTree(maxNodes: Int = 140): List<String> {
+        val out = ArrayList<String>(maxNodes)
+        val wins = try { windows } catch (_: Throwable) { null }
+        if (wins == null) {
+            val root = safeRoot() ?: return out
+            out.add("== active ==")
+            collectTree(root, 0, maxNodes, out)
+            return out
+        }
+        for (w in wins) {
+            if (out.size >= maxNodes) break
+            try {
+                val root = w.root ?: continue
+                out.add("== win#" + w.id + " L" + w.layer + (if (w.isActive) " ACTIVE" else "") + " ==")
+                collectTree(root, 0, maxNodes, out)
+            } catch (_: Throwable) {
+                out.add("== win#? unreadable ==")
             }
-            for (i in 0 until n.childCount) n.getChild(i)?.let { stack.add(it) }
         }
         return out
+    }
+
+    private fun collectTree(n: AccessibilityNodeInfo, depth: Int, maxNodes: Int, out: MutableList<String>) {
+        if (out.size >= maxNodes) return
+        val r = Rect()
+        n.getBoundsInScreen(r)
+        val cls = n.className?.toString()?.substringAfterLast(".") ?: "?"
+        val id = n.viewIdResourceName?.substringAfterLast('/') ?: ""
+        val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
+        val sb = StringBuilder()
+        for (i in 0 until depth) sb.append("..")
+        sb.append(cls)
+            .append('[').append(r.left).append(',').append(r.top)
+            .append(' ').append(r.width()).append('x').append(r.height()).append(']')
+        if (id.isNotEmpty()) sb.append(" #").append(id.take(24))
+        if (label.isNotEmpty()) sb.append(" \"").append(label.take(24)).append('"')
+        if (n.isClickable) sb.append(" *click")
+        if (!n.isVisibleToUser) sb.append(" *off")
+        out.add(sb.toString())
+        if (depth >= 14) return
+        for (i in 0 until n.childCount) {
+            val c = n.getChild(i) ?: continue
+            collectTree(c, depth + 1, maxNodes, out)
+            if (out.size >= maxNodes) return
+        }
     }
 }

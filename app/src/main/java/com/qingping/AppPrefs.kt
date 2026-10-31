@@ -11,6 +11,9 @@ object AppPrefs {
     private const val KEY_PKGS = "auto_back_pkgs"
     private const val KEY_EVER = "service_ever_enabled"
     private const val KEY_DIAG = "diagnostics_enabled"
+    private const val KEY_BLIND = "blind_tap_enabled"
+    private const val KEY_BLIND_X = "blind_tap_x"
+    private const val KEY_BLIND_Y = "blind_tap_y"
 
     private lateinit var sp: SharedPreferences
     private var cachedPkgs: MutableSet<String>? = null
@@ -54,6 +57,25 @@ object AppPrefs {
     var diagnosticsEnabled: Boolean
         get() = sp.getBoolean(KEY_DIAG, false)
         set(v) = sp.edit().putBoolean(KEY_DIAG, v).apply()
+
+    /**
+     * 图片广告盲点兜底（默认关）。
+     *
+     * 有些开屏广告整页只有一张图，无障碍树里连一个字的文案都没有，
+     * 文案通道和 id 通道全部失效——这种只能按屏幕比例点一下。
+     */
+    var blindTapEnabled: Boolean
+        get() = sp.getBoolean(KEY_BLIND, false)
+        set(v) = sp.edit().putBoolean(KEY_BLIND, v).apply()
+
+    /** 盲点点位（屏幕宽高比例），默认右上角——工信部规范要求跳过按钮在这个区域 */
+    var blindTapX: Float
+        get() = sp.getFloat(KEY_BLIND_X, 0.92f)
+        set(v) = sp.edit().putFloat(KEY_BLIND_X, v).apply()
+
+    var blindTapY: Float
+        get() = sp.getFloat(KEY_BLIND_Y, 0.055f)
+        set(v) = sp.edit().putFloat(KEY_BLIND_Y, v).apply()
 
     /** 用户是否启用过无障碍服务（用于开机提醒判断） */
     var serviceEverEnabled: Boolean
