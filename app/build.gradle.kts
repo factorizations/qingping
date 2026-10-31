@@ -11,8 +11,8 @@ android {
         applicationId = "com.qingping"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.9.3"
+        versionCode = 12
+        versionName = "0.9.4"
     }
 
     // 固定签名：qingping.jks 随仓库分发，保证每次云构建 APK 签名一致，
@@ -28,6 +28,8 @@ android {
 
     buildTypes {
         debug {
+            // 调试包也用同一份签名：用户手上装的是 debug 包，若签名不同，
+            // 装 release 包就必须先卸载，而卸载会连带清掉无障碍授权。
             signingConfig = signingConfigs.getByName("stable")
         }
         release {

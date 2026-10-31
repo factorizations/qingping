@@ -8,7 +8,9 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
+import android.os.Message
 import android.os.PowerManager
 import android.util.Log
 import android.view.accessibility.AccessibilityEvent
@@ -38,18 +40,22 @@ class AdAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "QingPing"
 
+        /** 扫描线程消息：窗口切换 / 内容变化 */
+        private const val WHAT_STATE = 1
+        private const val WHAT_CONTENT = 2
+
         /** 同一会话内两次扫描的最小间隔（content-changed 事件非常密集） */
-        private const val SCAN_THROTTLE_MS = 120L
+        private const val SCAN_THROTTLE_MS = 90L
 
         /**
          * 会话后半段的扫描间隔。
          * 跳过按钮基本都出现在开屏后 1 秒内，前 12 次扫描已经足够密，
          * 之后继续用 120ms 全树遍历只是白白烧电，放宽到 350ms。
          */
-        private const val LATE_SCAN_THROTTLE_MS = 350L
+        private const val LATE_SCAN_THROTTLE_MS = 300L
 
         /** 前多少次扫描用高频节流 */
-        private const val FAST_SCAN_COUNT = 12
+        private const val FAST_SCAN_COUNT = 18
 
         /** 控件指纹里坐标的量化网格（像素） */
         private const val KEY_GRID = 16
@@ -75,7 +81,7 @@ class AdAccessibilityService : AccessibilityService() {
          * 仍然是高频。一旦扫到跳过文案 / skip 型 id / 右上角关闭，立刻转回高频。
          */
         private const val COLD_MID_THROTTLE_MS = 200L
-        private const val COLD_LATE_THROTTLE_MS = 450L
+        private const val COLD_LATE_THROTTLE_MS = 250L
         /** 冷路径前几次仍保持灵敏 */
         private const val COLD_FAST_SCANS = 3
         private const val COLD_MID_SCANS = 5
@@ -105,6 +111,14 @@ class AdAccessibilityService : AccessibilityService() {
             private set
 
         val running: Boolean get() = instance != null
+
+        /**
+         * 用户正停在清屏主界面上。
+         * 主界面和本服务同进程，界面动画期间再去遍历无障碍树只会互相拖慢，
+         * 由 MainActivity 的 onResume/onPause 置位。
+         */
+        @Volatile
+        var paused: Boolean = false
     }
 
     /** 一次"开屏时段"。应用每次切到前台新建一个，超时或成功即失效。 */
@@ -139,7 +153,16 @@ class AdAccessibilityService : AccessibilityService() {
         var lastBlindTapAt: Long = 0L
     }
 
-    private val handler = Handler(Looper.getMainLooper())
+    /**
+     * 扫描全部跑在独立线程上。
+     *
+     * 无障碍事件回调本来在主线程，而一次全树遍历要访问上千个节点、每个节点
+     * 都是跨进程调用，遇到大页面能占住主线程几百毫秒。主界面恰好和本服务
+     * 同进程，用户点开清屏时就会被这次遍历堵住——这就是"切过来卡几秒"的来源。
+     * 挪到 HandlerThread 后，主线程只负责把事件投递过来。
+     */
+    private var scanThread: HandlerThread? = null
+    private var scanHandler: Handler = Handler(Looper.getMainLooper())
     private val cooldowns = HashMap<String, Long>()
 
     @Volatile private var session: Session? = null
@@ -162,13 +185,31 @@ class AdAccessibilityService : AccessibilityService() {
         screenH = dm.heightPixels.toFloat()
         keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         power = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (scanThread == null) {
+            val t = HandlerThread("qp-scan")
+            t.start()
+            scanThread = t
+            scanHandler = Handler(t.looper, object : Handler.Callback {
+                override fun handleMessage(msg: Message): Boolean {
+                    try {
+                        if (msg.what == WHAT_STATE) handleWindowState(msg.obj as AccessibilityEvent)
+                        else handleWindowContent()
+                    } catch (t2: Throwable) {
+                        Log.w(TAG, "dispatch", t2)
+                    }
+                    return true
+                }
+            })
+        }
         Log.i(TAG, "accessibility service connected, screen=" + screenW + "x" + screenH)
     }
 
     override fun onDestroy() {
         if (instance === this) instance = null
-        handler.removeCallbacksAndMessages(null)
+        scanHandler.removeCallbacksAndMessages(null)
         session = null
+        scanThread?.quitSafely()
+        scanThread = null
         super.onDestroy()
     }
 
@@ -176,15 +217,18 @@ class AdAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val e = event ?: return
-        try {
-            when (e.eventType) {
-                AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED -> handleWindowState(e)
-                AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED -> handleWindowContent()
-                else -> Unit
-            }
-        } catch (t: Throwable) {
-            // 事件回调绝不能抛异常，否则系统可能直接禁用本服务
-            Log.w(TAG, "onAccessibilityEvent", t)
+        val type = e.eventType
+        if (type != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED &&
+            type != AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+        ) return
+        // 主线程只做分派：真正的遍历、点击都放到扫描线程，避免和界面抢主线程。
+        if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            // 内容变化事件在列表滑动、视频播放时每秒能来几十次，而处理函数
+            // 根本不看事件内容、只当"该看一眼"用。合并成一个待处理信号，
+            // 扫描线程忙的时候不会积压出一长串早就过期的扫描任务。
+            if (!scanHandler.hasMessages(WHAT_CONTENT)) scanHandler.sendEmptyMessage(WHAT_CONTENT)
+        } else {
+            scanHandler.sendMessage(Message.obtain(scanHandler, WHAT_STATE, e))
         }
     }
 
@@ -314,9 +358,12 @@ class AdAccessibilityService : AccessibilityService() {
         scanNow(s)
 
         // 递增间隔补扫：rootInActiveWindow 在切换动画期间可能还是旧窗口
-        val delays = longArrayOf(150L, 400L, 800L, 1500L, 2500L, 4000L)
+        // 前 1 秒是跳过按钮出现的高峰期，密集补扫；之后逐级放宽。
+        // 定时补扫是"content-changed 不来"时的兜底——部分广告页渲染完后
+        // 就不再发内容变化事件，只靠事件驱动会一直空等。
+        val delays = longArrayOf(80L, 200L, 350L, 550L, 800L, 1100L, 1500L, 2000L, 2600L, 3400L, 4300L, 5500L, 7000L, 8500L)
         for (d in delays) {
-            handler.postDelayed({
+            scanHandler.postDelayed({
                 try {
                     if (session === s) scanNow(s)
                 } catch (t: Throwable) {
@@ -326,7 +373,7 @@ class AdAccessibilityService : AccessibilityService() {
         }
 
         // 会话到期自动关闭：超过开屏时段就不再认"跳过"
-        handler.postDelayed({
+        scanHandler.postDelayed({
             try {
                 if (session === s) endSession("timeout")
             } catch (t: Throwable) {
@@ -342,7 +389,7 @@ class AdAccessibilityService : AccessibilityService() {
     }
 
     private fun scheduleRescan(s: Session, delay: Long, force: Boolean = false) {
-        handler.postDelayed({
+        scanHandler.postDelayed({
             try {
                 if (session === s) scanNow(s, force)
             } catch (t: Throwable) {
@@ -355,6 +402,8 @@ class AdAccessibilityService : AccessibilityService() {
 
     private fun scanNow(s: Session, force: Boolean = false) {
         if (session !== s) return
+        // 用户正停在清屏自己的界面上时不必扫描，少一次就少一次主线程/CPU 争用。
+        if (paused) return
         if (s.done) return
         if (!AppPrefs.splashSkipEnabled) return
 
@@ -675,7 +724,7 @@ class AdAccessibilityService : AccessibilityService() {
 
         Log.i(TAG, "skip: click attempt " + (tried + 1) + " on " + s.pkg + " text=" + label)
 
-        handler.postDelayed({
+        scanHandler.postDelayed({
             try {
                 verify(s, key, label, tried == 0)
             } catch (t: Throwable) {
@@ -809,7 +858,7 @@ class AdAccessibilityService : AccessibilityService() {
         val path = Path()
         path.moveTo(x, y)
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0, 60))
+            .addStroke(GestureDescription.StrokeDescription(path, 0, 40))
             .build()
         return try {
             dispatchGesture(gesture, null, null)

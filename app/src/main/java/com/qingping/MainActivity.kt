@@ -57,6 +57,9 @@ class MainActivity : Activity() {
     /** 列表数据签名，避免每次 onResume 都重建列表造成闪烁 */
     private var listSig = ""
 
+    /** 下方卡片是否已建好。首帧之前 onResume 就会触发 refresh，此时控件还不存在 */
+    private var uiReady = false
+
     // 应用图标与名称缓存。getApplicationIcon / getApplicationInfo 都是跨进程调用，
     // 列表里每个应用各来一次，在重建列表时会明显顶手；缓存后只有首次需要付这个成本。
     private val iconCache = HashMap<String, Drawable>()
@@ -92,14 +95,22 @@ class MainActivity : Activity() {
         }
         scroll.addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        // 顶部 Hero 先建好、先上屏，用户在窗口动画期间就能看到内容和数字；
+        // 下面的卡片（几十个控件 + 若干跨进程查询）挪到首帧之后再加，
+        // 冷启动因此不会出现"点了图标、白屏两秒"的观感。
         root.addView(buildHero(), matchWrap(Ui.dp(this, 14f)))
-        root.addView(buildTrendCard(), matchWrap(Ui.dp(this, 12f)))
-        root.addView(buildAppCard(), matchWrap(Ui.dp(this, 12f)))
-        root.addView(buildRuleCard(), matchWrap(Ui.dp(this, 12f)))
-        root.addView(buildDiagCard(), matchWrap(Ui.dp(this, 12f)))
-        root.addView(buildAboutCard(), matchWrap(0))
-
         setContentView(scroll)
+
+        scroll.post {
+            root.addView(buildTrendCard(), matchWrap(Ui.dp(this, 12f)))
+            root.addView(buildAppCard(), matchWrap(Ui.dp(this, 12f)))
+            root.addView(buildRuleCard(), matchWrap(Ui.dp(this, 12f)))
+            root.addView(buildDiagCard(), matchWrap(Ui.dp(this, 12f)))
+            root.addView(buildAboutCard(), matchWrap(0))
+            uiReady = true
+            listSig = ""
+            refresh()
+        }
         requestNotificationPermissionIfNeeded()
     }
 
@@ -575,15 +586,18 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        AdAccessibilityService.paused = true
         refresh()
     }
 
     override fun onPause() {
         super.onPause()
+        AdAccessibilityService.paused = false
         ring.stop()
     }
 
     private fun refresh() {
+        if (!uiReady) return
         val enabled = NotificationHelper.isServiceEnabledInSettings(this)
         val running = AdAccessibilityService.running
 
@@ -600,8 +614,12 @@ class MainActivity : Activity() {
                 grantBtn.visibility = View.GONE
             }
             else -> {
-                statusTitle.text = "尚未授权无障碍"
-                statusSub.text = "这是拦截功能的唯一前提"
+                // 之前授权过、现在却查不到 —— 多半是系统在应用更新或
+                // 清理后台时收回了权限，这跟"从没开过"是两回事，分开提示。
+                val lost = AppPrefs.serviceEverEnabled
+                statusTitle.text = if (lost) "无障碍授权已失效" else "尚未授权无障碍"
+                statusSub.text = if (lost) "系统可能在更新或清理后台后回收，点下方重新开启" else "这是拦截功能的唯一前提"
+                grantBtn.text = if (lost) "重新开启无障碍" else "前往无障碍设置"
                 grantBtn.visibility = View.VISIBLE
             }
         }
