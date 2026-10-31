@@ -383,7 +383,7 @@ class MainActivity : Activity() {
 
         card.addView(switchItem(
             "开屏广告自动跳过",
-            "仅应用切前台后 8 秒内识别，跳过片头等控件不会误触",
+            "仅应用切前台后 10 秒内识别，跳过片头等控件不会误触",
             AppPrefs.splashSkipEnabled
         ) { AppPrefs.splashSkipEnabled = it })
         card.addView(Ui.divider(this), dividerParams())
@@ -395,7 +395,7 @@ class MainActivity : Activity() {
         card.addView(Ui.divider(this), dividerParams())
         card.addView(switchItem(
             "误触跳转自动返回",
-            "被广告拉到名单内的应用时自动返回上一页",
+            "开屏时被广告弹到名单内的电商 / 应用商店会立刻返回；自己打开这些应用不受影响",
             AppPrefs.autoBackEnabled
         ) { AppPrefs.autoBackEnabled = it })
 

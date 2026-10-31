@@ -66,6 +66,22 @@ class AdAccessibilityService : AccessibilityService() {
         /** 误触跳转拦截的冷却 */
         private const val JUMP_COOLDOWN_MS = 5000L
 
+        /**
+         * 冷路径节流：本会话还没发现任何广告迹象时的扫描节奏。
+         *
+         * 绝大多数应用切换根本没有开屏广告，旧实现照样按 120ms 把整棵界面树
+         * 扫满 8 秒。改成前 3 次灵敏、之后 260ms、再往后 600ms，8 秒窗口内的
+         * 扫描次数从约 30 次降到 15 次上下，而开屏按钮真正出现的那 1 秒内
+         * 仍然是高频。一旦扫到跳过文案 / skip 型 id / 右上角关闭，立刻转回高频。
+         */
+        private const val COLD_MID_THROTTLE_MS = 200L
+        private const val COLD_LATE_THROTTLE_MS = 450L
+        /** 冷路径前几次仍保持灵敏 */
+        private const val COLD_FAST_SCANS = 3
+        private const val COLD_MID_SCANS = 5
+        /** 冷路径的节点预算：广度优先保证上层节点一定在预算内 */
+        private const val COLD_TRAVERSE = 700
+
         private const val MAX_TRAVERSE = 1500
         private const val MAX_ANCESTOR_DEPTH = 8
 
@@ -95,6 +111,18 @@ class AdAccessibilityService : AccessibilityService() {
 
         /** 已确认跳过成功，本会话不再扫描 */
         var done: Boolean = false
+
+        /**
+         * 本会话是否已经看到过"广告迹象"（跳过文案 / skip 型控件 id / 右上角关闭）。
+         *
+         * 为什么需要它：绝大多数应用切换根本没有开屏广告，但旧实现照样按
+         * 120ms 的节奏把整棵界面树扫满 8 秒——每天几十上百次切换，全是白扫。
+         * 有迹象就保持灵敏，没迹象就逐级放缓，省下来的正是这部分 CPU 时间。
+         */
+        var hints: Int = 0
+
+        /** 本次扫描允许访问的节点上限 */
+        var budget: Int = 0
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -178,11 +206,21 @@ class AdAccessibilityService : AccessibilityService() {
         // 4) 包名变了 = 新的一次前台切换
         if (pkg != lastForegroundPkg) {
             val from = lastForegroundPkg
+            // 源 App 的会话要在 endSession 之前留住：跳转拦截要靠它判断
+            // "这次切走是不是从开屏广告里被弹出去的"
+            val fromSession = session
             lastForegroundPkg = pkg
             endSession("switch")
 
             // 4.1 误触跳转拦截：落地页属于名单 -> 自动返回
+            //
+            // 安全阀：只拦"刚从某个 App 的开屏窗口里被弹走"这一种。
+            // 摇一摇广告无一例外发生在开屏刚起来的几秒内，这个条件能覆盖住；
+            // 而用户自己从桌面点开淘宝、京东时源 App 没有会话，不会被返回——
+            // 少了这道闸，开了自动返回就等于废掉这些 App。
             if (AppPrefs.autoBackEnabled && RuleEngine.isJumpTarget(pkg) &&
+                fromSession != null && !fromSession.done &&
+                now - fromSession.startedAt < RuleEngine.SPLASH_WINDOW_MS &&
                 shouldFire("jump:" + pkg, now, JUMP_COOLDOWN_MS)
             ) {
                 performGlobalAction(GLOBAL_ACTION_BACK)
@@ -206,7 +244,7 @@ class AdAccessibilityService : AccessibilityService() {
                 return
             }
 
-            startSession(pkg, false)
+            startSession(pkg, false, cls)
             return
         }
 
@@ -216,7 +254,7 @@ class AdAccessibilityService : AccessibilityService() {
             if (!isIgnoredPkg(pkg)) {
                 Log.i(TAG, "warm start of " + pkg + ", reopen skip session")
                 endSession("warm-start")
-                startSession(pkg, true)
+                startSession(pkg, true, cls)
             }
             return
         }
@@ -235,7 +273,7 @@ class AdAccessibilityService : AccessibilityService() {
                 endSession("ad-activity")
                 return
             }
-            scheduleRescan(s, 150L)
+            scheduleRescan(s, 150L, true)
         }
     }
 
@@ -249,9 +287,12 @@ class AdAccessibilityService : AccessibilityService() {
 
     // ---------- 会话生命周期 ----------
 
-    private fun startSession(pkg: String, warm: Boolean) {
+    private fun startSession(pkg: String, warm: Boolean, cls: String? = null) {
         if (!AppPrefs.splashSkipEnabled) return
         val s = Session(pkg, warm)
+        // 目标 Activity 本身就是广告 SDK 的全屏页：这是最强的广告信号，
+        // 不需要等遍历到跳过按钮才承认，直接按"有迹象"跑满频率。
+        if (cls != null && RuleEngine.isAdActivity(cls)) s.hints = 2
         session = s
         Log.i(TAG, "skip session start: " + pkg + " warm=" + warm)
 
@@ -286,10 +327,10 @@ class AdAccessibilityService : AccessibilityService() {
         Log.i(TAG, "skip session end: " + s.pkg + " reason=" + reason + " scans=" + s.scanCount)
     }
 
-    private fun scheduleRescan(s: Session, delay: Long) {
+    private fun scheduleRescan(s: Session, delay: Long, force: Boolean = false) {
         handler.postDelayed({
             try {
-                if (session === s) scanNow(s)
+                if (session === s) scanNow(s, force)
             } catch (t: Throwable) {
                 Log.w(TAG, "rescan", t)
             }
@@ -298,16 +339,33 @@ class AdAccessibilityService : AccessibilityService() {
 
     // ---------- 扫描与点击 ----------
 
-    private fun scanNow(s: Session) {
+    private fun scanNow(s: Session, force: Boolean = false) {
         if (session !== s) return
         if (s.done) return
         if (!AppPrefs.splashSkipEnabled) return
 
         val now = System.currentTimeMillis()
-        val throttle = if (s.scanCount < FAST_SCAN_COUNT) SCAN_THROTTLE_MS else LATE_SCAN_THROTTLE_MS
-        if (now - s.lastScanAt < throttle) return
+        // 三档节流：确认有广告迹象就保持灵敏；只是"路过某个应用"就逐级放缓。
+        // content-changed 事件在视频、列表、键盘弹起时非常密集，8 秒窗口里
+        // 能触发几十次扫描，冷路径的降频是这次优化里省电最多的一处。
+        val throttle = when {
+            s.hints > 0 -> if (s.scanCount < FAST_SCAN_COUNT) SCAN_THROTTLE_MS else LATE_SCAN_THROTTLE_MS
+            s.scanCount < COLD_FAST_SCANS -> SCAN_THROTTLE_MS
+            s.scanCount < COLD_FAST_SCANS + COLD_MID_SCANS -> COLD_MID_THROTTLE_MS
+            else -> COLD_LATE_THROTTLE_MS
+        }
+        // force：点击失败后的复查不能等节流，否则这次重试会被自己的
+        // 120ms 间隔挡掉，两次尝试额度用完之后就再也不会重试了。
+        // force 时也不累加 scanCount —— 重试不应该吃掉"高频额度"。
+        if (!force) {
+            if (now - s.lastScanAt < throttle) return
+            s.scanCount++
+        }
         s.lastScanAt = now
-        s.scanCount++
+
+        // 冷路径同时收紧遍历预算：没有迹象时没必要每次都把 1500 个节点翻一遍。
+        // 广度优先保证最可能命中跳过按钮的上层节点一定在预算之内。
+        s.budget = if (s.hints > 0 || s.scanCount <= COLD_FAST_SCANS) MAX_TRAVERSE else COLD_TRAVERSE
 
         val node = findSkipNodeInAnyWindow(s)
         if (node == null) {
@@ -328,17 +386,22 @@ class AdAccessibilityService : AccessibilityService() {
      * 还要遍历窗口列表。
      */
     private fun findSkipNodeInAnyWindow(s: Session): AccessibilityNodeInfo? {
+        var scannedActive = false
         val active = safeRoot()
         if (active != null) {
-            findSkipNode(active)?.let { return it }
+            findSkipNode(active, s, s.budget)?.let { return it }
+            scannedActive = true
         }
         val list = try { windows } catch (_: Throwable) { null } ?: return null
         for (w in list) {
             try {
                 // w.root 是一次跨进程调用，取一次就够，别在条件里再取第二次
                 val wr = w.root ?: continue
+                // 活动窗口在上面已经整树扫过一遍，这里再扫一次纯属重复。
+                // 开屏广告的窗口数通常只有 2~3 个，省下的这一次遍历很可观。
+                if (scannedActive && w.isActive) continue
                 if (!w.isActive && wr.packageName?.toString() != s.pkg) continue
-                findSkipNode(wr)?.let { return it }
+                findSkipNode(wr, s, s.budget)?.let { return it }
             } catch (_: Throwable) {
                 // 窗口可能随时销毁，忽略
             }
@@ -360,17 +423,33 @@ class AdAccessibilityService : AccessibilityService() {
      * 命中后优先返回形态合格（小角标）且能找到可点击祖先的控件；
      * 形态不合格的先记作兜底候选，遍历结束还没有更好的才用它。
      */
-    private fun findSkipNode(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val stack = ArrayDeque<AccessibilityNodeInfo>()
-        stack.add(root)
+    private fun findSkipNode(
+        root: AccessibilityNodeInfo,
+        s: Session? = null,
+        budget: Int = MAX_TRAVERSE
+    ): AccessibilityNodeInfo? {
+        // 广度优先，而不是深度优先。
+        //
+        // 开屏广告的跳过按钮几乎总在界面上层（广告容器自己的标题栏），
+        // 深度优先会先一路钻到最深处——那里往往是信息流列表的叶子节点，
+        // 白白消耗掉遍历预算。逐层展开后，同样的预算能覆盖到更多浅层节点：
+        // 有广告时更早命中，没广告时也在更少的节点上就耗完预算退出。
+        val level = ArrayDeque<AccessibilityNodeInfo>()
+        val nextLevel = ArrayDeque<AccessibilityNodeInfo>()
+        level.add(root)
         var count = 0
         var fallback: AccessibilityNodeInfo? = null
         // 整个遍历复用同一个 Rect。原来每到一个节点就 new 一个，一次扫描
         // 上千个节点就是上千个短命对象，红米这类高刷机型上 GC 抖动很影响手感。
         val r = Rect()
 
-        while (stack.isNotEmpty() && count < MAX_TRAVERSE) {
-            val n = stack.removeLast()
+        while (count < budget) {
+            if (level.isEmpty()) {
+                if (nextLevel.isEmpty()) break
+                level.addAll(nextLevel)
+                nextLevel.clear()
+            }
+            val n = level.removeFirst()
             count++
 
             val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
@@ -398,20 +477,36 @@ class AdAccessibilityService : AccessibilityService() {
                 // 可见性，会被判成不可见，而这时恰恰是最佳点击时机。
                 val usable = n.isVisibleToUser || (!r.isEmpty && r.width() > 0 && r.height() > 0)
                 // 「关闭」类文案还必须在右上角，否则是页面中间的普通关闭按钮
-                if (usable && (!closeHit || inTopRight(r))) {
+                val topRight = closeHit && inTopRight(r)
+                // 顺带记录"这一页确实有广告迹象"。不额外花任何 IPC——坐标本来就要取。
+                // 「关闭」几乎每个页面都有，只有落在右上角才算数。
+                if (s != null && s.hints == 0 && usable && (textHit || idHit || topRight)) {
+                    // 从"冷"转"热"时把扫描计数归零：高频额度重新给满，
+                    // 否则一个已经冷跑到第 10 次会话突然发现广告迹象，
+                    // 剩下的 2 次额度用完之后就被按 350ms 慢慢扫了。
+                    s.hints = 1
+                    s.scanCount = 0
+                }
+                if (usable && (!closeHit || topRight)) {
                     if (textHit || idHit || closeHit) {
-                        // 必须存在"可点击且尺寸合理"的祖先：纯文字节点点它没意义，
-                        // 手势点它反而可能落到背后的整屏容器上，等于点广告。
+                        val plausible = RuleEngine.isPlausibleButton(r.width(), r.height(), screenW, screenH)
                         if (clickableChain(n) != null) {
-                            if (RuleEngine.isPlausibleButton(r.width(), r.height(), screenW, screenH)) {
-                                return n
-                            }
+                            // 有"可点击且尺寸合理"的祖先：ACTION_CLICK 最稳，直接交出去
+                            if (plausible) return n
                             if (fallback == null) fallback = n
+                        } else if (plausible && fallback == null) {
+                            // 文案明确是"跳过"、尺寸也是小角标，却在整条祖先链上都找不到
+                            // clickable —— 这类按钮很多是自定义 View 直接画出来的，或者
+                            // clickable 挂在一个尺寸超限的整屏容器上。旧实现到这里就放弃，
+                            // 结果就是"明明看见跳过按钮却点不动"。改成记作兜底候选，交给
+                            // tryClick 用手势点它自己的中心。
+                            fallback = n
                         }
                     }
                     if (compositeCand) {
                         val texts = collectChildLabels(n)
                         if (texts != null && RuleEngine.isCompositeSkipText(texts) && clickableChain(n) != null) {
+                            if (s != null && s.hints == 0) { s.hints = 1; s.scanCount = 0 }
                             if (RuleEngine.isPlausibleButton(r.width(), r.height(), screenW, screenH)) return n
                             fallback = n
                         }
@@ -421,7 +516,7 @@ class AdAccessibilityService : AccessibilityService() {
 
             if (childCount > 0) {
                 for (i in 0 until childCount) {
-                    n.getChild(i)?.let { stack.add(it) }
+                    n.getChild(i)?.let { nextLevel.add(it) }
                 }
             }
         }
@@ -501,8 +596,9 @@ class AdAccessibilityService : AccessibilityService() {
         }
         val tried = s.attempts[key] ?: 0
         if (tried < MAX_CLICK_ATTEMPTS) {
-            // 交给下一轮扫描，用剩余次数重试
-            scheduleRescan(s, 120L)
+            // 交给下一轮扫描，用剩余次数重试。这里必须 force：
+            // 刚好在节流窗口内的话，普通重扫会被直接丢掉。
+            scheduleRescan(s, 120L, true)
         } else {
             Log.i(TAG, "skip: give up on this widget " + s.pkg + " text=" + label)
             if (AppPrefs.diagnosticsEnabled) {

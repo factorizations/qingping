@@ -17,7 +17,7 @@ package com.qingping
 object RuleEngine {
 
     /** 开屏时段：应用切到前台后多久内允许识别跳过按钮（毫秒） */
-    const val SPLASH_WINDOW_MS = 8000L
+    const val SPLASH_WINDOW_MS = 10000L
 
     /** 跳过按钮的文案长度上限：超过一定长度的多半是正文或标题 */
     private const val SKIP_MAX_LEN = 12
@@ -48,6 +48,9 @@ object RuleEngine {
         "片头|片尾|片花|预告|花絮|彩蛋|此集|该集|下集|上集|下一集|上一集|" +
         "开场|片前|前置|引导|教程|介绍|讲解|演示|演示视频|" +
         "直播|回放|试看|免广告|会员|订阅|更新|" +
+        // "5 秒后自动跳过" —— 这类文案是广告页的提示语，不是按钮，
+        // 点它基本等于点到广告本身
+        "自动跳过|秒后|倒计时|即将进入|即将跳转|" +
         // 英文片头片尾与网页正文里的 "Skip to content" / "Skip tutorial"
         "intro|outro|content|tutorial|guide|step",
         RegexOption.IGNORE_CASE
@@ -92,7 +95,14 @@ object RuleEngine {
         "com.aps."                                // 荣耀
     )
 
-    /** 默认误触跳转自动返回名单：各家应用商店（跳转广告最常见的落地页） */
+    /**
+     * 默认误触跳转自动返回名单。
+     *
+     * 两类目标：各家应用商店，以及电商/短视频 —— 后者才是"摇一摇""扭一扭"
+     * 这类误触广告的真正落地页，比应用商店常见得多。
+     * 名单本身不构成误伤风险：服务层还会要求"这次跳转发生在某个 App 的
+     * 开屏窗口里"，用户自己从桌面打开淘宝不会被返回。
+     */
     val DEFAULT_JUMP_PKGS: Set<String> = setOf(
         "com.tencent.android.qqdownloader",  // 应用宝
         "com.baidu.appsearch",               // 百度手机助手
@@ -104,7 +114,17 @@ object RuleEngine {
         "com.xiaomi.market",                 // 小米应用商店
         "com.sec.android.app.samsungapps",   // 三星
         "com.meizu.mstore",                  // 魅族
-        "com.lenovo.leos.appstore"           // 联想
+        "com.lenovo.leos.appstore",          // 联想
+        "com.taobao.taobao",                 // 淘宝
+        "com.tmall.wireless",                // 天猫
+        "com.jingdong.app.mall",             // 京东
+        "com.xunmeng.pinduoduo",             // 拼多多
+        "com.taobao.idlefish",               // 闲鱼
+        "com.achievo.vipshop",               // 唯品会
+        "com.ss.android.ugc.aweme",          // 抖音
+        "com.ss.android.ugc.aweme.lite",     // 抖音极速版
+        "com.smile.gifmaker",                // 快手
+        "com.kuaishou.nebula"                // 快手极速版
     )
 
     /** 零宽字符：广告方会插进文案里规避文本匹配 */
@@ -165,7 +185,9 @@ object RuleEngine {
     fun isCloseText(text: String): Boolean = text.trim() in CLOSE_TEXT
 
     fun isCloseId(viewId: String?): Boolean =
-        viewId != null && viewId.substringAfterLast('/', viewId).lowercase().contains(CLOSE_ID_HINT)
+        viewId != null && viewId.substringAfterLast('/', viewId).lowercase().let {
+            it.contains(CLOSE_ID_HINT) || it.contains("dismiss")
+        }
 
     fun isSkipId(viewId: String?): Boolean =
         viewId != null && viewId.substringAfterLast('/', viewId).lowercase().contains(SKIP_ID_HINT)
