@@ -88,6 +88,13 @@ class AdAccessibilityService : AccessibilityService() {
         /** 冷路径的节点预算：广度优先保证上层节点一定在预算内 */
         private const val COLD_TRAVERSE = 700
 
+        /** 同一个包重建会话的最小间隔：防止每次窗口变化都重新开一轮扫描 */
+        private const val REOPEN_COOLDOWN_MS = 3000L
+        /** 刚跳过成功的包，多久之内不重建会话（让位给用户正常操作） */
+        private const val SKIP_REOPEN_GUARD_MS = 8000L
+        /** 跳过成功后再出现新按钮时，允许复活会话的时间窗 */
+        private const val REVIVE_WINDOW_MS = 3000L
+
         /** 盲点兜底：一次会话最多点几次、最早什么时候开始点、两次之间隔多久 */
         private const val MAX_BLIND_TAPS = 4
         private const val BLIND_TAP_MIN_DELAY_MS = 1200L
@@ -132,6 +139,10 @@ class AdAccessibilityService : AccessibilityService() {
 
         /** 已确认跳过成功，本会话不再扫描 */
         var done: Boolean = false
+        /** 成功后仍保留会话：若同一屏又冒出跳过按钮，可以重新激活 */
+        var revivable: Boolean = false
+        /** 最后一次成功跳过的时刻，用于限制重新激活的时机 */
+        var lastOkAt: Long = 0L
 
         /**
          * 本会话是否已经看到过"广告迹象"（跳过文案 / skip 型控件 id / 右上角关闭）。
@@ -151,6 +162,9 @@ class AdAccessibilityService : AccessibilityService() {
         /** 盲点兜底已尝试次数与上次时间 */
         var blindTaps: Int = 0
         var lastBlindTapAt: Long = 0L
+        /** 诊断快照：本会话已抓几张、上次抓的时间 */
+        var diagCount: Int = 0
+        var lastDiagAt: Long = 0L
     }
 
     /**
@@ -170,6 +184,9 @@ class AdAccessibilityService : AccessibilityService() {
 
     /** 锁屏窗口盖住过当前 App，下次同包回来按温启动处理 */
     private var wakeupPending = false
+
+    /** 上一次以"跳过成功"结束的包，用于抑制同包会话的立即重建 */
+    private var lastSkippedPkg = ""
 
     private var screenW = 0f
     private var screenH = 0f
@@ -317,7 +334,22 @@ class AdAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 6) 同包内换了 Activity，会话保持：很多 App 是先起主界面再拉起广告页
+        // 6) 会话已经结束（超时 / 上次跳成功 / 从后台冷切回来），但同一个 App
+        //    又在前台了 —— 说明它可能又放了一次开屏广告（很多 App 从后台
+        //    返回、或者在应用内切换后都会重放）。旧实现只在"包名变化"时才开
+        //    会话，这类重放就整体漏掉了。这里补上重建。
+        if (session == null) {
+            if (!isIgnoredPkg(pkg) && !isTransientWindow(pkg) &&
+                (lastSkippedPkg != pkg || now - (cooldowns["ok:skip:" + pkg] ?: 0L) >= SKIP_REOPEN_GUARD_MS) &&
+                shouldFire("reopen:" + pkg, now, REOPEN_COOLDOWN_MS)
+            ) {
+                Log.i(TAG, "reopen session on same pkg: " + pkg)
+                startSession(pkg, true, cls)
+            }
+            return
+        }
+
+        // 7) 同包内换了 Activity，会话保持：很多 App 是先起主界面再拉起广告页
         val s = session
         if (s != null && s.pkg == pkg) {
             // 6.1 广告 SDK 的全屏 Activity 往往在主界面之后才被拉起，
@@ -372,6 +404,8 @@ class AdAccessibilityService : AccessibilityService() {
             }, d)
         }
 
+        if (AppPrefs.diagnosticsEnabled) scheduleDiag(s)
+
         // 会话到期自动关闭：超过开屏时段就不再认"跳过"
         scanHandler.postDelayed({
             try {
@@ -382,9 +416,36 @@ class AdAccessibilityService : AccessibilityService() {
         }, RuleEngine.SPLASH_WINDOW_MS)
     }
 
+    /**
+     * 独立于扫描的诊断采集。
+     *
+     * 之前的采集只挂在"这一轮没找到跳过按钮"的分支里，于是出现两个死角：
+     * 找到了但点不动（走 tryClick）不采集；hints 已置位提前返回也不采集。
+     * 结果就是想看现场时快照是空的。改成会话开始后按时序固定抓，
+     * 不管这一轮有没有命中都抓，才能真正反映广告页长什么样。
+     */
+    private fun scheduleDiag(s: Session) {
+        val times = longArrayOf(200L, 700L, 1300L, 2000L, 2900L, 4000L)
+        for (t in times) {
+            scanHandler.postDelayed({
+                try {
+                    if (session === s && AppPrefs.diagnosticsEnabled) {
+                        s.diagCount++
+                        StatsStore.recordDiag(s.pkg, "snap#" + s.diagCount + "@" + t, dumpTree(maxNodes = 120))
+                    }
+                } catch (e: Throwable) {
+                    Log.w(TAG, "diag", e)
+                }
+            }, t)
+        }
+    }
+
     private fun endSession(reason: String) {
         val s = session ?: return
         session = null
+        // 记录刚结束的包：同一个 App 在冷却期内重放广告时不再立刻重开，
+        // 避免一个已经在猛刷窗口事件的页面上反复起停会话。
+        if (reason == "success") lastSkippedPkg = s.pkg
         Log.i(TAG, "skip session end: " + s.pkg + " reason=" + reason + " scans=" + s.scanCount)
     }
 
@@ -404,7 +465,17 @@ class AdAccessibilityService : AccessibilityService() {
         if (session !== s) return
         // 用户正停在清屏自己的界面上时不必扫描，少一次就少一次主线程/CPU 争用。
         if (paused) return
-        if (s.done) return
+        if (s.done) {
+            // 已成功跳过。但分段播放的开屏广告（跳完一段又来一段）需要机会，
+            // 所以在成功后的 3 秒内仍允许扫描——注意这里**不做预检**：
+            // 预检本身要整树遍历一遍，等于每次扫描翻倍，直接继续往下走即可，
+            // 真扫到新按钮的话 verify 会正常处理并再次计数。
+            if (!s.revivable) return
+            if (System.currentTimeMillis() - s.lastOkAt > REVIVE_WINDOW_MS) return
+            s.done = false
+            s.revivable = false
+            Log.i(TAG, "session revived: " + s.pkg)
+        }
         if (!AppPrefs.splashSkipEnabled) return
 
         val now = System.currentTimeMillis()
@@ -438,13 +509,8 @@ class AdAccessibilityService : AccessibilityService() {
                 s.rejectedLogged = true
                 StatsStore.recordDiag(s.pkg, "rejected", listOf("by-rule: " + s.rejected!!))
             }
-            // 采样 4 次而不是"前 3 次"：广告经常要等应用主界面渲染完再拉取，
-            // 会话开头 400ms 抓到的往往还是空壳，看不到广告页真正的节点。
-            if (AppPrefs.diagnosticsEnabled &&
-                (s.scanCount == 1 || s.scanCount == 4 || s.scanCount == 8 || s.scanCount == 14)
-            ) {
-                StatsStore.recordDiag(s.pkg, "no-skip-node#" + s.scanCount, dumpTree())
-            }
+            // 快照由 scheduleDiag 按时序统一采集，这里不再重复抓，
+            // 否则两条路径抢同一个容量、真正的现场反而被挤掉。
             return
         }
         tryClick(s, node)
@@ -467,12 +533,14 @@ class AdAccessibilityService : AccessibilityService() {
         val list = try { windows } catch (_: Throwable) { null } ?: return null
         for (w in list) {
             try {
-                // w.root 是一次跨进程调用，取一次就够，别在条件里再取第二次
                 val wr = w.root ?: continue
                 // 活动窗口在上面已经整树扫过一遍，这里再扫一次纯属重复。
-                // 开屏广告的窗口数通常只有 2~3 个，省下的这一次遍历很可观。
                 if (scannedActive && w.isActive) continue
-                if (!w.isActive && wr.packageName?.toString() != s.pkg) continue
+                // 关键放宽：广告 SDK 常在**独立进程**里渲染开屏页，窗口包名
+                // 既不等于宿主包名、也不是活动窗口。旧逻辑直接 continue，
+                // 于是"广告明明在屏幕上、就是扫不到"。现在除了明确属于
+                // 桌面/输入法/系统 UI 的窗口，其余都扫一遍。
+                if (!w.isActive && isWindowNotWorthScanning(wr.packageName?.toString())) continue
                 findSkipNode(wr, s, s.budget)?.let { return it }
             } catch (_: Throwable) {
                 // 窗口可能随时销毁，忽略
@@ -740,7 +808,13 @@ class AdAccessibilityService : AccessibilityService() {
             cooldowns["ok:skip:" + s.pkg] = System.currentTimeMillis()
             StatsStore.record(s.pkg, "skip")
             Log.i(TAG, "skip succeeded: " + s.pkg + " text=" + label + " how=" + (if (firstRound) "accessibility" else "gesture"))
-            endSession("success")
+            // 不立刻销毁会话：有些开屏广告是一段接一段放的（第一段跳过之后
+            // 隔一两秒又来一个），立刻 endSession 会让第二段完全没有机会。
+            // 这里只把 done 置位停止重复点击，会话本身留给超时收尾。
+            // 若期间真出现了新的跳过按钮，scanNow 里的 revive 会重新激活它。
+            s.done = true
+            s.revivable = true
+            s.lastOkAt = System.currentTimeMillis()
             return
         }
         val tried = s.attempts[key] ?: 0
@@ -940,6 +1014,21 @@ class AdAccessibilityService : AccessibilityService() {
             pkg == "com.lbe.security.miui"
     }
 
+    /**
+     * 非活动窗口值不值得扫。
+     *
+     * 只排除三类明确无关的：桌面（Launcher）、输入法、系统 UI。
+     * 其它一律扫 —— 广告 SDK 的独立进程、各种悬浮层都没有固定包名特征，
+     * 按包名白名单过滤只会漏掉它们。
+     */
+    private fun isWindowNotWorthScanning(pkg: String?): Boolean {
+        if (pkg == null) return false
+        if (pkg == "android" || pkg == "com.android.systemui") return true
+        if (pkg == "com.miui.home" || pkg.contains("launcher")) return true
+        if (pkg.contains("inputmethod") || pkg.contains(".inputmethod")) return true
+        return false
+    }
+
     private fun isIgnoredPkg(pkg: String): Boolean {
         return pkg == packageName || pkg == "com.android.systemui" ||
             pkg.startsWith("com.android.") || pkg == "com.miui.home"
@@ -956,20 +1045,32 @@ class AdAccessibilityService : AccessibilityService() {
     private fun dumpTree(maxNodes: Int = 140): List<String> {
         val out = ArrayList<String>(maxNodes)
         val wins = try { windows } catch (_: Throwable) { null }
-        if (wins == null) {
-            val root = safeRoot() ?: return out
-            out.add("== active ==")
+        if (wins == null || wins.isEmpty()) {
+            val root = safeRoot()
+            if (root == null) {
+                // 连根节点都取不到：多半是广告页刚好卡在窗口切换的中间。
+                // 把"没拿到"明写出来，比返回一个空列表有用得多。
+                out.add("== NO ROOT (window switching) ==")
+                return out
+            }
+            out.add("== active (fallback) ==")
             collectTree(root, 0, maxNodes, out)
             return out
         }
         for (w in wins) {
             if (out.size >= maxNodes) break
             try {
-                val root = w.root ?: continue
-                out.add("== win#" + w.id + " L" + w.layer + (if (w.isActive) " ACTIVE" else "") + " ==")
+                val root = w.root
+                if (root == null) {
+                    out.add("== win#" + w.id + " root=null ==")
+                    continue
+                }
+                out.add("== win#" + w.id + " L" + w.layer +
+                    (if (w.isActive) " ACTIVE" else "") +
+                    " pkg=" + (root.packageName?.toString() ?: "?") + " ==")
                 collectTree(root, 0, maxNodes, out)
-            } catch (_: Throwable) {
-                out.add("== win#? unreadable ==")
+            } catch (t: Throwable) {
+                out.add("== win#" + w.id + " unreadable: " + t.javaClass.simpleName + " ==")
             }
         }
         return out

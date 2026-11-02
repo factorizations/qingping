@@ -132,7 +132,7 @@ object StatsStore {
 
     /** 最近若干次界面快照（最多 5 条），用于排查"为什么没跳过" */
     private val diag = ArrayDeque<DiagEntry>()
-    private const val DIAG_MAX = 5
+    private const val DIAG_MAX = 12
 
     @Synchronized
     fun recordDiag(pkg: String, reason: String, nodes: List<String>) {
