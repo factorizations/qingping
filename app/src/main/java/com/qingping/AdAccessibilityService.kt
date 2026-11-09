@@ -45,14 +45,14 @@ class AdAccessibilityService : AccessibilityService() {
         private const val WHAT_CONTENT = 2
 
         /** 同一会话内两次扫描的最小间隔（content-changed 事件非常密集） */
-        private const val SCAN_THROTTLE_MS = 90L
+        private const val SCAN_THROTTLE_MS = 80L
 
         /**
          * 会话后半段的扫描间隔。
          * 跳过按钮基本都出现在开屏后 1 秒内，前 12 次扫描已经足够密，
          * 之后继续用 120ms 全树遍历只是白白烧电，放宽到 350ms。
          */
-        private const val LATE_SCAN_THROTTLE_MS = 300L
+        private const val LATE_SCAN_THROTTLE_MS = 260L
 
         /** 前多少次扫描用高频节流 */
         private const val FAST_SCAN_COUNT = 18
@@ -61,7 +61,7 @@ class AdAccessibilityService : AccessibilityService() {
         private const val KEY_GRID = 16
 
         /** 一次点击失败后多久复查/重试 */
-        private const val CLICK_RETRY_DELAY_MS = 400L
+        private const val CLICK_RETRY_DELAY_MS = 260L
 
         /** 同一控件最多尝试次数（1 次 ACTION_CLICK + 1 次手势） */
         private const val MAX_CLICK_ATTEMPTS = 2
@@ -80,8 +80,8 @@ class AdAccessibilityService : AccessibilityService() {
          * 扫描次数从约 30 次降到 15 次上下，而开屏按钮真正出现的那 1 秒内
          * 仍然是高频。一旦扫到跳过文案 / skip 型 id / 右上角关闭，立刻转回高频。
          */
-        private const val COLD_MID_THROTTLE_MS = 200L
-        private const val COLD_LATE_THROTTLE_MS = 250L
+        private const val COLD_MID_THROTTLE_MS = 160L
+        private const val COLD_LATE_THROTTLE_MS = 240L
         /** 冷路径前几次仍保持灵敏 */
         private const val COLD_FAST_SCANS = 3
         private const val COLD_MID_SCANS = 5
@@ -165,6 +165,8 @@ class AdAccessibilityService : AccessibilityService() {
         /** 诊断快照：本会话已抓几张、上次抓的时间 */
         var diagCount: Int = 0
         var lastDiagAt: Long = 0L
+        /** 已排了一次"节流结束后补扫"，避免重复排队 */
+        var rescanQueued: Boolean = false
     }
 
     /**
@@ -386,14 +388,25 @@ class AdAccessibilityService : AccessibilityService() {
         session = s
         Log.i(TAG, "skip session start: " + pkg + " warm=" + warm)
 
-        // 立刻扫一次，开屏广告的跳过按钮往往在窗口事件后 100ms 内就出现
-        scanNow(s)
+        // 立刻扫一次。这里用 force：startSession 刚把 lastScanAt 设为 0，
+        // 但紧接着窗口里就会涌入大量 content-changed 事件，若第一次扫描
+        // 就被节流挡下，实际首扫要等到几十毫秒之后——开屏按钮很可能已经
+        // 出现却还没人看。force 保证"窗口一变就立刻看一眼"。
+        scanNow(s, force = true)
 
         // 递增间隔补扫：rootInActiveWindow 在切换动画期间可能还是旧窗口
         // 前 1 秒是跳过按钮出现的高峰期，密集补扫；之后逐级放宽。
         // 定时补扫是"content-changed 不来"时的兜底——部分广告页渲染完后
         // 就不再发内容变化事件，只靠事件驱动会一直空等。
-        val delays = longArrayOf(80L, 200L, 350L, 550L, 800L, 1100L, 1500L, 2000L, 2600L, 3400L, 4300L, 5500L, 7000L, 8500L)
+        // 前 1.2 秒是广告从"窗口出现"到"渲染出按钮"的区间，也是最容易被
+        // 节流挡掉的区间。这里按 70ms 起步加密到 1100ms，覆盖得不留空档；
+        // 之后逐级放宽，靠 content-changed 事件兜底。
+        // 前 1.2 秒按 90ms 步进密集覆盖（跳过按钮就在这个区间出现），
+        // 之后拉稀——后半段有 content-changed 事件兜底，不需要再逐档补扫。
+        val delays = longArrayOf(
+            90L, 180L, 270L, 360L, 450L, 540L, 640L, 740L, 850L, 970L, 1100L, 1240L,
+            1600L, 2100L, 2800L, 3800L, 5200L, 7000L
+        )
         for (d in delays) {
             scanHandler.postDelayed({
                 try {
@@ -425,13 +438,13 @@ class AdAccessibilityService : AccessibilityService() {
      * 不管这一轮有没有命中都抓，才能真正反映广告页长什么样。
      */
     private fun scheduleDiag(s: Session) {
-        val times = longArrayOf(200L, 700L, 1300L, 2000L, 2900L, 4000L)
+        val times = longArrayOf(250L, 800L, 1500L, 2400L, 3500L)
         for (t in times) {
             scanHandler.postDelayed({
                 try {
                     if (session === s && AppPrefs.diagnosticsEnabled) {
                         s.diagCount++
-                        StatsStore.recordDiag(s.pkg, "snap#" + s.diagCount + "@" + t, dumpTree(maxNodes = 120))
+                        StatsStore.recordDiag(s.pkg, "snap#" + s.diagCount + "@" + t, dumpTree(maxNodes = 80))
                     }
                 } catch (e: Throwable) {
                     Log.w(TAG, "diag", e)
@@ -492,7 +505,21 @@ class AdAccessibilityService : AccessibilityService() {
         // 120ms 间隔挡掉，两次尝试额度用完之后就再也不会重试了。
         // force 时也不累加 scanCount —— 重试不应该吃掉"高频额度"。
         if (!force) {
-            if (now - s.lastScanAt < throttle) return
+            if (now - s.lastScanAt < throttle) {
+                // 关键：被节流挡掉的这次不能就这么丢了。
+                // 广告渲染完成的那个事件往往正好落在节流窗口里，丢掉之后
+                // 只能干等下一个定时补扫 —— 这就是"看起来慢半拍"的主因。
+                // 这里改成把扫描推迟到节流窗口结束的那一刻，最多等一个 throttle。
+                if (!s.rescanQueued) {
+                    s.rescanQueued = true
+                    val wait = throttle - (now - s.lastScanAt)
+                    scanHandler.postDelayed({
+                        s.rescanQueued = false
+                        scanNow(s)
+                    }, wait.coerceAtLeast(20L))
+                }
+                return
+            }
             s.scanCount++
         }
         s.lastScanAt = now
@@ -530,6 +557,10 @@ class AdAccessibilityService : AccessibilityService() {
             findSkipNode(active, s, s.budget)?.let { return it }
             scannedActive = true
         }
+        // 绝大多数开屏广告就在活动窗口里，上面已经扫完了。只有会话显示
+        // "这一页确实有广告迹象却还没找到"时，才值得再去翻其它窗口——
+        // 那些窗口的 root 每一次都是一次跨进程调用，白翻代价不小。
+        if (scannedActive && s.hints == 0) return null
         val list = try { windows } catch (_: Throwable) { null } ?: return null
         for (w in list) {
             try {
@@ -605,7 +636,7 @@ class AdAccessibilityService : AccessibilityService() {
     /** 统计可见文字节点数（acc[0]）与其中"跳过"类文案数（acc[1]） */
     private fun scanLabels(n: AccessibilityNodeInfo, depth: Int, acc: IntArray) {
         if (acc[0] > BLANK_TEXT_LIMIT || acc[1] > 0) return
-        val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
+        val label = labelOfNode(n)
         if (label.isNotEmpty() && n.isVisibleToUser) {
             acc[0]++
             if (RuleEngine.isSkipText(label)) acc[1]++
@@ -661,7 +692,7 @@ class AdAccessibilityService : AccessibilityService() {
             val n = level.removeFirst()
             count++
 
-            val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
+            val label = labelOfNode(n)
             val childCount = n.childCount
 
             // ---- 先做不产生 IPC 的文案判定 ----
@@ -746,7 +777,7 @@ class AdAccessibilityService : AccessibilityService() {
         var total = 0
         for (i in 0 until parent.childCount) {
             val c = parent.getChild(i) ?: return null
-            val t = labelOf(c.text?.toString(), c.contentDescription?.toString())
+            val t = labelOfNode(c)
             if (t.isEmpty()) return null
             total += t.length
             if (total > 24) return null
@@ -774,7 +805,7 @@ class AdAccessibilityService : AccessibilityService() {
 
         val bounds = Rect()
         node.getBoundsInScreen(bounds)
-        val label = labelOf(node.text?.toString(), node.contentDescription?.toString())
+        val label = labelOfNode(node)
 
         if (tried == 0) {
             val clicked = actionClick(node)
@@ -790,7 +821,12 @@ class AdAccessibilityService : AccessibilityService() {
             if (!safeTap(node)) return
         }
 
-        Log.i(TAG, "skip: click attempt " + (tried + 1) + " on " + s.pkg + " text=" + label)
+        // 把 id 也打出来：很多开屏按钮只有图标没有文字，text 是空的，
+        // 只打 text 会让人以为"什么都没匹配到"，实际是靠 skip 型 id 命中的。
+        Log.i(TAG, "skip: click attempt " + (tried + 1) + " on " + s.pkg +
+            " text=" + label + " id=" + (node.viewIdResourceName ?: "-") +
+            " size=" + bounds.width() + "x" + bounds.height() +
+            " clickable=" + node.isClickable)
 
         scanHandler.postDelayed({
             try {
@@ -840,7 +876,7 @@ class AdAccessibilityService : AccessibilityService() {
         while (stack.isNotEmpty() && count < MAX_TRAVERSE) {
             val n = stack.removeLast()
             count++
-            val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
+            val label = labelOfNode(n)
             val hit = (label.isNotEmpty() && RuleEngine.isCloseText(label)) ||
                 RuleEngine.isCloseId(n.viewIdResourceName)
             if (hit && n.isVisibleToUser && clickNode(n)) return true
@@ -950,6 +986,22 @@ class AdAccessibilityService : AccessibilityService() {
     private fun labelOf(text: String?, desc: String?): String {
         if (!text.isNullOrBlank()) return text.trim()
         if (!desc.isNullOrBlank()) return desc.trim()
+        return ""
+    }
+
+    /**
+     * 节点文案，只取一次跨进程调用。
+     *
+     * 原来的写法是 labelOf(n.text, n.contentDescription)，两个参数在调用点
+     * 就会各自触发一次 binder 调用——**即使 text 已经足够**。无障碍树里
+     * 绝大多数节点只有 text 或只有 description，几乎不会两者都有，所以
+     * 先取 text、为空再去取 description，能把每个节点的文本 IPC 减半。
+     */
+    private fun labelOfNode(n: AccessibilityNodeInfo): String {
+        val t = n.text
+        if (t != null && t.isNotEmpty()) return t.toString().trim()
+        val d = n.contentDescription
+        if (d != null && d.isNotEmpty()) return d.toString().trim()
         return ""
     }
 
@@ -1082,7 +1134,7 @@ class AdAccessibilityService : AccessibilityService() {
         n.getBoundsInScreen(r)
         val cls = n.className?.toString()?.substringAfterLast(".") ?: "?"
         val id = n.viewIdResourceName?.substringAfterLast('/') ?: ""
-        val label = labelOf(n.text?.toString(), n.contentDescription?.toString())
+        val label = labelOfNode(n)
         val sb = StringBuilder()
         for (i in 0 until depth) sb.append("..")
         sb.append(cls)
