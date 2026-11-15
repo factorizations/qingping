@@ -248,22 +248,31 @@ class AppPickerActivity : Activity() {
     // ---------- 顶部 ----------
 
     private fun buildHeader(): View {
-        val gap = Ui.dp(this, 20f)
+        val gap = Ui.dp(this, Ui.Space.XL)
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(gap, Ui.dp(this@AppPickerActivity, 6f), gap, Ui.dp(this@AppPickerActivity, 10f))
+            setPadding(gap, Ui.dp(this@AppPickerActivity, Ui.Space.S), gap, Ui.dp(this@AppPickerActivity, Ui.Space.S))
         }
 
         val titleRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        titleRow.addView(Ui.text(this, "\u2190", 22f, Ui.TEXT).apply {
-            setPadding(Ui.dp(this@AppPickerActivity, 4f), 0, Ui.dp(this@AppPickerActivity, 16f), 0)
+        // 返回箭头做成 40dp 圆形触控区（iOS 导航栏的规矩）：纯文字箭头没有热区，点起来会飘
+        titleRow.addView(TextView(this).apply {
+            text = "\u2190"
+            textSize = 20f
+            setTextColor(Ui.TEXT)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
             isClickable = true
+            background = Ui.ripple(this@AppPickerActivity, Ui.CARD_SOFT, 20f)
+            layoutParams = LinearLayout.LayoutParams(
+                Ui.dp(this@AppPickerActivity, 40f), Ui.dp(this@AppPickerActivity, 40f)
+            ).also { it.rightMargin = Ui.dp(this@AppPickerActivity, Ui.Space.S) }
             setOnClickListener { finish() }
         })
-        titleRow.addView(Ui.text(this, if (exemptMode) "免拦截应用" else "跳转自动返回", 21f, Ui.TEXT, true))
+        titleRow.addView(Ui.text(this, if (exemptMode) "免拦截应用" else "跳转自动返回", 20f, Ui.TEXT, bold = true))
         box.addView(titleRow)
 
         box.addView(Ui.text(this, if (exemptMode)
@@ -271,8 +280,7 @@ class AppPickerActivity : Activity() {
         else
             "勾选的应用在被广告误触拉起时，清屏会自动按一次返回键退回。默认名单是各家应用商店（跳转广告最常见的落地页）；常用应用请谨慎添加，避免把正常跳转也退掉。",
             13f, Ui.TEXT_2).apply {
-            setPadding(0, Ui.dp(this@AppPickerActivity, 10f), 0, 0)
-            setLineSpacing(Ui.dp(this@AppPickerActivity, 3f).toFloat(), 1f)
+            setPadding(0, Ui.dp(this@AppPickerActivity, Ui.Space.M), 0, 0)
         })
 
         box.addView(EditText(this).apply {
@@ -281,12 +289,12 @@ class AppPickerActivity : Activity() {
             isSingleLine = true
             setTextColor(Ui.TEXT)
             setHintTextColor(Ui.TEXT_3)
-            background = Ui.round(this@AppPickerActivity, Ui.CARD_SOFT, 14f)
-            setPadding(Ui.dp(this@AppPickerActivity, 14f), Ui.dp(this@AppPickerActivity, 10f),
-                Ui.dp(this@AppPickerActivity, 14f), Ui.dp(this@AppPickerActivity, 10f))
+            background = Ui.round(this@AppPickerActivity, Ui.CARD_SOFT, Ui.Radius.INNER)
+            setPadding(Ui.dp(this@AppPickerActivity, Ui.Space.L), Ui.dp(this@AppPickerActivity, 11f),
+                Ui.dp(this@AppPickerActivity, Ui.Space.L), Ui.dp(this@AppPickerActivity, 11f))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).also { it.topMargin = Ui.dp(this@AppPickerActivity, 12f) }
+            ).also { it.topMargin = Ui.dp(this@AppPickerActivity, Ui.Space.L) }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
                 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
@@ -300,7 +308,7 @@ class AppPickerActivity : Activity() {
         val meta = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, Ui.dp(this@AppPickerActivity, 12f), 0, 0)
+            setPadding(0, Ui.dp(this@AppPickerActivity, Ui.Space.M), 0, 0)
         }
         countTv = Ui.caption(this, "").apply {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -313,7 +321,7 @@ class AppPickerActivity : Activity() {
         val manualRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, Ui.dp(this@AppPickerActivity, 12f), 0, 0)
+            setPadding(0, Ui.dp(this@AppPickerActivity, Ui.Space.S), 0, 0)
         }
         manualInput = EditText(this).apply {
             hint = "手动输入包名，如 com.tencent.mobileqq"
@@ -321,9 +329,9 @@ class AppPickerActivity : Activity() {
             isSingleLine = true
             setTextColor(Ui.TEXT)
             setHintTextColor(Ui.TEXT_3)
-            background = Ui.round(this@AppPickerActivity, Ui.CARD_SOFT, 14f)
-            setPadding(Ui.dp(this@AppPickerActivity, 14f), Ui.dp(this@AppPickerActivity, 10f),
-                Ui.dp(this@AppPickerActivity, 14f), Ui.dp(this@AppPickerActivity, 10f))
+            background = Ui.round(this@AppPickerActivity, Ui.CARD_SOFT, Ui.Radius.INNER)
+            setPadding(Ui.dp(this@AppPickerActivity, Ui.Space.L), Ui.dp(this@AppPickerActivity, 11f),
+                Ui.dp(this@AppPickerActivity, Ui.Space.L), Ui.dp(this@AppPickerActivity, 11f))
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         manualRow.addView(manualInput)
@@ -342,11 +350,13 @@ class AppPickerActivity : Activity() {
     // ---------- 列表 ----------
 
     private fun buildBody(pm: PackageManager, apps: List<ApplicationInfo>): View {
-        val h = Ui.dp(this, 20f)
+        val h = Ui.dp(this, Ui.Space.XL)
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Ui.roundStroke(this@AppPickerActivity, Ui.CARD, 18f, Ui.OUTLINE)
+            // 与主界面同一套卡片语言：浅色纯白 + 高度，深色补一道极淡描边
+            background = Ui.cardBg(this@AppPickerActivity)
+            Ui.liftCard(this, this@AppPickerActivity)
             // 行背景是直角的，裁到卡片圆角内才不会把圆角盖平
             clipToOutline = true
         }
@@ -407,7 +417,11 @@ class AppPickerActivity : Activity() {
     private fun rowDivider(): View = Ui.divider(this).apply {
         layoutParams = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this@AppPickerActivity, 1f)
-        ).also { it.leftMargin = Ui.dp(this@AppPickerActivity, 64f) }
+        ).also {
+            // 左缩进对齐文字：卡片内边距 16 + 图标 38 + 图标与文字间距 12 = 66dp。
+            // iOS 的分组列表就是这么收边的：分割线"从内容开始"，视觉上更整。
+            it.leftMargin = Ui.dp(this@AppPickerActivity, Ui.Space.L + 38f + Ui.Space.M)
+        }
     }
 
     private fun buildRow(pm: PackageManager, app: ApplicationInfo): View {
@@ -420,8 +434,9 @@ class AppPickerActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             )
-            setPadding(Ui.dp(this@AppPickerActivity, 14f), Ui.dp(this@AppPickerActivity, 11f),
-                Ui.dp(this@AppPickerActivity, 14f), Ui.dp(this@AppPickerActivity, 11f))
+            // 行高给足 56dp 级别（10+38+10），触控目标达标，列表也不显拥挤
+            setPadding(Ui.dp(this@AppPickerActivity, Ui.Space.L), Ui.dp(this@AppPickerActivity, 11f),
+                Ui.dp(this@AppPickerActivity, Ui.Space.L), Ui.dp(this@AppPickerActivity, 11f))
             background = Ui.ripple(this@AppPickerActivity, Ui.CARD, 0f)
             isClickable = true
         }
@@ -431,6 +446,7 @@ class AppPickerActivity : Activity() {
                 Ui.dp(this@AppPickerActivity, 38f), Ui.dp(this@AppPickerActivity, 38f)
             )
             scaleType = ImageView.ScaleType.FIT_CENTER
+            clipToOutline = true
         }
         row.addView(icon)
         iconQueue.add(icon to app)
@@ -438,8 +454,8 @@ class AppPickerActivity : Activity() {
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
-                it.leftMargin = Ui.dp(this@AppPickerActivity, 12f)
-                it.rightMargin = Ui.dp(this@AppPickerActivity, 8f)
+                it.leftMargin = Ui.dp(this@AppPickerActivity, Ui.Space.M)
+                it.rightMargin = Ui.dp(this@AppPickerActivity, Ui.Space.S)
             }
         }
         col.addView(Ui.text(this, label, 15f, Ui.TEXT).apply {
@@ -449,7 +465,7 @@ class AppPickerActivity : Activity() {
         col.addView(Ui.text(this, pkg, 11f, Ui.TEXT_3).apply {
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
-            setPadding(0, Ui.dp(this@AppPickerActivity, 2f), 0, 0)
+            setPadding(0, Ui.dp(this@AppPickerActivity, Ui.Space.XS), 0, 0)
         })
         row.addView(col)
 

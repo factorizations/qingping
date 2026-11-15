@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -94,25 +95,26 @@ class MainActivity : Activity() {
             overScrollMode = View.OVER_SCROLL_NEVER
         }
         // targetSdk 35 起系统强制 edge-to-edge，内容会画到状态栏和导航栏底下，
-        // 这里手动把系统栏高度让出来，否则 Hero 顶部会被状态栏压住
+        // 这里手动把系统栏高度让出来，否则 Hero 顶部会被状态栏压住。
+        // 左右留白 20dp：iOS 的分组列表用的是 16~20，卡片贴边太近会显得挤。
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(this@MainActivity, 16f), statusBarHeight() + Ui.dp(this@MainActivity, 10f),
-                Ui.dp(this@MainActivity, 16f), navBarHeight() + Ui.dp(this@MainActivity, 24f))
+            setPadding(Ui.dp(this@MainActivity, Ui.Space.XL), statusBarHeight() + Ui.dp(this@MainActivity, 12f),
+                Ui.dp(this@MainActivity, Ui.Space.XL), navBarHeight() + Ui.dp(this@MainActivity, Ui.Space.XXL))
         }
         scroll.addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // 顶部 Hero 先建好、先上屏，用户在窗口动画期间就能看到内容和数字；
         // 下面的卡片（几十个控件 + 若干跨进程查询）挪到首帧之后再加，
         // 冷启动因此不会出现"点了图标、白屏两秒"的观感。
-        root.addView(buildHero(), matchWrap(Ui.dp(this, 14f)))
+        root.addView(buildHero(), matchWrap(Ui.dp(this, Ui.Space.L)))
         setContentView(scroll)
 
         scroll.post {
-            root.addView(buildTrendCard(), matchWrap(Ui.dp(this, 12f)))
-            root.addView(buildAppCard(), matchWrap(Ui.dp(this, 12f)))
-            root.addView(buildRuleCard(), matchWrap(Ui.dp(this, 12f)))
-            root.addView(buildDiagCard(), matchWrap(Ui.dp(this, 12f)))
+            root.addView(buildTrendCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+            root.addView(buildAppCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+            root.addView(buildRuleCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+            root.addView(buildDiagCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
             root.addView(buildAboutCard(), matchWrap(0))
             uiReady = true
             listSig = ""
@@ -139,42 +141,53 @@ class MainActivity : Activity() {
 
     // ================= Hero =================
 
+    /**
+     * 顶部主卡（0.9.12 重做）。
+     *
+     * 三处关键变化：
+     * 1. **去掉卡内分割线**。iOS 的摘要卡从来不在卡中间横一道线，靠间距和字重分组；
+     *    一根 1px 白线在渐变上其实最显廉价。
+     * 2. **数字放大、标签缩小**。原先是 38sp 数字 + 12sp 标签，比例接近 3:1；
+     *    现在 42sp + 11sp，接近 4:1，数字才是主信息，标签退成注脚。
+     * 3. **装饰圆改成极淡的光斑**，只负责打破大色块的单调，绝不能抢字。
+     */
     private fun buildHero(): FrameLayout {
         val hero = FrameLayout(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(26f).toFloat()
+                cornerRadius = dp(Ui.Radius.HERO).toFloat()
                 orientation = GradientDrawable.Orientation.TL_BR
                 colors = intArrayOf(Ui.HERO_FROM, Ui.HERO_TO)
             }
             clipToOutline = true
+            Ui.liftCard(this, this@MainActivity, 2f)
         }
 
-        // 右上角装饰圆：把渐变的空白角落填掉，避免大色块单调
+        // 右上角光斑：两层同心极淡圆，模拟品牌色的"呼吸"
         hero.addView(View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0x1FFFFFFF)
+                setColor(0x14FFFFFF)
             }
-        }, FrameLayout.LayoutParams(dp(190f), dp(190f)).apply {
+        }, FrameLayout.LayoutParams(dp(200f), dp(200f)).apply {
             gravity = Gravity.TOP or Gravity.END
-            topMargin = -dp(78f)
-            rightMargin = -dp(58f)
+            topMargin = -dp(86f)
+            rightMargin = -dp(64f)
         })
         hero.addView(View(this).apply {
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(0x12FFFFFF)
+                setColor(0x0DFFFFFF)
             }
-        }, FrameLayout.LayoutParams(dp(120f), dp(120f)).apply {
+        }, FrameLayout.LayoutParams(dp(128f), dp(128f)).apply {
             gravity = Gravity.TOP or Gravity.END
-            topMargin = dp(56f)
-            rightMargin = dp(34f)
+            topMargin = dp(52f)
+            rightMargin = dp(30f)
         })
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20f), dp(18f), dp(20f), dp(18f))
+            setPadding(dp(Ui.Space.XL), dp(Ui.Space.XL), dp(Ui.Space.XL), dp(Ui.Space.XL))
         }
         hero.addView(col, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -185,52 +198,47 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        brandRow.addView(Ui.text(this, "清屏", 19f, Color.WHITE, bold = true))
+        brandRow.addView(Ui.text(this, "清屏", 20f, Color.WHITE, bold = true))
         brandRow.addView(LinearLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         })
-        brandRow.addView(Ui.text(this, "v" + versionName(), 11f, 0x8CFFFFFF.toInt()))
+        brandRow.addView(Ui.text(this, "v" + versionName(), 11f, 0x99FFFFFF.toInt()).apply {
+            letterSpacing = 0.02f
+        })
         col.addView(brandRow)
 
         // --- 状态行 ---
         val statusRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(16f), 0, dp(4f))
+            setPadding(0, dp(Ui.Space.XL), 0, dp(Ui.Space.S))
         }
         ring = SpinnerRingView(this)
         statusRow.addView(ring)
         val sTexts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setPadding(dp(15f), 0, dp(6f), 0)
+            setPadding(dp(Ui.Space.L), 0, dp(Ui.Space.S), 0)
         }
         statusTitle = Ui.text(this, "", 16f, Color.WHITE, bold = true)
-        statusSub = Ui.text(this, "", 12f, 0xBFFFFFFF.toInt())
+        statusSub = Ui.text(this, "", 12f, 0xC4FFFFFF.toInt())
         sTexts.addView(statusTitle)
         sTexts.addView(statusSub, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).also { it.topMargin = dp(4f) })
+        ).also { it.topMargin = dp(Ui.Space.XS) })
         statusRow.addView(sTexts)
         col.addView(statusRow)
 
-        // --- 分割线 ---
-        col.addView(View(this).apply {
-            setBackgroundColor(0x33FFFFFF)
-        }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1).also {
-            it.topMargin = dp(16f)
-            it.bottomMargin = dp(14f)
-        })
-
-        // --- 数字行 ---
-        val nums = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        numToday = Ui.bigNumber(this, "0", 38f, Color.WHITE)
-        numTotal = Ui.bigNumber(this, "0", 38f, Color.WHITE)
+        // --- 数字行：靠间距分组，不用线 ---
+        val nums = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(Ui.Space.L), 0, 0)
+        }
+        numToday = Ui.bigNumber(this, "0", 42f, Color.WHITE)
+        numTotal = Ui.bigNumber(this, "0", 42f, Color.WHITE)
         nums.addView(numColumn(numToday, "今日拦截"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        nums.addView(View(this).apply { setBackgroundColor(0x30FFFFFF) },
-            LinearLayout.LayoutParams(1, dp(38f)).also { it.gravity = Gravity.CENTER_VERTICAL })
         nums.addView(numColumn(numTotal, "累计拦截"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
-            it.leftMargin = dp(22f)
+            it.leftMargin = dp(Ui.Space.XL)
         })
         col.addView(nums)
 
@@ -238,23 +246,29 @@ class MainActivity : Activity() {
         grantBtn = Ui.primaryButton(this, "前往无障碍设置", {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }).apply {
-            background = Ui.round(this@MainActivity, Color.WHITE, 16f)
+            background = StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_pressed),
+                    Ui.round(this@MainActivity, 0xCCFFFFFF.toInt(), Ui.Radius.BUTTON))
+                addState(intArrayOf(), Ui.round(this@MainActivity, Color.WHITE, Ui.Radius.BUTTON))
+            }
             setTextColor(Ui.BRAND_DEEP)
             visibility = View.GONE
         }
         col.addView(grantBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).also { it.topMargin = dp(16f) })
+        ).also { it.topMargin = dp(Ui.Space.XL) })
 
         return hero
     }
 
+    /** 数字 + 标签的竖排单元。标签退到 11sp，让数字独占视觉重量 */
     private fun numColumn(num: TextView, label: String): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(num)
-            addView(Ui.text(this@MainActivity, label, 12f, 0xBFFFFFFF.toInt()).apply {
-                setPadding(0, dp(6f), 0, 0)
+            addView(Ui.text(this@MainActivity, label, 11f, 0xA6FFFFFF.toInt()).apply {
+                setPadding(0, dp(Ui.Space.XS), 0, 0)
+                letterSpacing = 0.02f
             })
         }
 
@@ -273,8 +287,8 @@ class MainActivity : Activity() {
 
         bars = MiniBarsView(this)
         card.addView(bars, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(96f)
-        ).also { it.topMargin = dp(14f) })
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(104f)
+        ).also { it.topMargin = dp(Ui.Space.L) })
         return card
     }
 
@@ -289,17 +303,12 @@ class MainActivity : Activity() {
             gravity = Gravity.CENTER
             setPadding(0, dp(26f), 0, dp(22f))
         }
-        emptyBox.addView(View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Ui.BRAND_SOFT)
-            }
-        }, LinearLayout.LayoutParams(dp(52f), dp(52f)))
-        emptyBox.addView(Ui.text(this, "还没有拦截记录", 13f, Ui.TEXT_2, bold = true).apply {
-            setPadding(0, dp(12f), 0, 0)
+        emptyBox.addView(Ui.iconCircle(this, Ui.BRAND_SOFT, 56f))
+        emptyBox.addView(Ui.text(this, "还没有拦截记录", 14f, Ui.TEXT_2, bold = true).apply {
+            setPadding(0, dp(Ui.Space.M), 0, 0)
         })
-        emptyBox.addView(Ui.text(this, "打开一个带开屏广告的应用，回来看这里", 11f, Ui.TEXT_3).apply {
-            setPadding(0, dp(5f), 0, 0)
+        emptyBox.addView(Ui.hint(this, "打开一个带开屏广告的应用，回来看这里").apply {
+            setPadding(0, dp(Ui.Space.XS), 0, 0)
         })
         card.addView(emptyBox)
 
@@ -310,10 +319,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(14f), 0, 0)
         }
-        actions.addView(Ui.tonalButton(this, "导出统计") { exportStats() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also { it.rightMargin = dp(5f) })
-        actions.addView(Ui.tonalButton(this, "清空记录") { confirmClear() },
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also { it.leftMargin = dp(5f) })
+        actions.addView(Ui.neutralButton(this, "导出统计", Ui.TEXT_2) { exportStats() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also { it.rightMargin = dp(Ui.Space.XS) })
+        actions.addView(Ui.neutralButton(this, "清空记录", Ui.DANGER) { confirmClear() },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also { it.leftMargin = dp(Ui.Space.XS) })
         card.addView(actions)
         return card
     }
@@ -342,7 +351,7 @@ class MainActivity : Activity() {
             setPadding(dp(12f), 0, dp(10f), 0)
         }
         val name = appLabel(pm, s.pkg)
-        mid.addView(Ui.text(this, name, 14f, Ui.TEXT, bold = true))
+        mid.addView(Ui.text(this, name, 15f, Ui.TEXT, bold = true))
         val ruleDesc = s.rules.entries.sortedByDescending { it.value }
             .joinToString(" · ") { (k, v) -> ruleName(k) + " " + v }
         // 规则分布后面挂上"最近一次"，一眼看出这个应用最近是不是还在被拦
@@ -354,41 +363,32 @@ class MainActivity : Activity() {
         }
         if (sub.isNotEmpty()) {
             mid.addView(Ui.text(this, sub, 11f, Ui.TEXT_3).apply {
-                setPadding(0, dp(3f), 0, 0)
+                setPadding(0, dp(Ui.Space.XS), 0, 0)
             })
         }
         row.addView(mid)
 
-        row.addView(TextView(this).apply {
-            text = s.total.toString()
-            textSize = 15f
-            setTextColor(Ui.BRAND_DEEP)
-            typeface = Ui.medium()
-            background = Ui.pill(this@MainActivity, Ui.BRAND_SOFT)
-            gravity = Gravity.CENTER
-            includeFontPadding = false
-            minWidth = dp(40f)
-            setPadding(dp(11f), dp(5f), dp(11f), dp(5f))
-        })
+        row.addView(Ui.badge(this, s.total.toString(), Ui.BRAND_DEEP, Ui.BRAND_SOFT))
         wrap.addView(row)
 
-        // 占比条：与名称左对齐，只做相对大小的视觉提示
+        // 占比条：与名称左对齐，只做相对大小的视觉提示。
+        // 0.9.12：改成 4dp 圆角胶囊、底色比卡片浅一档，按下时不显眼、不喧哗。
         val ratio = if (maxTotal <= 0) 0f else (s.total.toFloat() / maxTotal).coerceIn(0.04f, 1f)
         val track = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
+            clipToOutline = true
+            background = Ui.round(this@MainActivity, Ui.CARD_DEEP, 3f)
         }
         track.addView(View(this).apply {
-            background = Ui.round(this@MainActivity, Ui.BRAND, 2f)
-        }, LinearLayout.LayoutParams(0, dp(3f), ratio))
+            background = Ui.round(this@MainActivity, Ui.BRAND, 3f)
+        }, LinearLayout.LayoutParams(0, dp(4f), ratio))
         if (ratio < 1f) {
-            track.addView(View(this).apply {
-                background = Ui.round(this@MainActivity, Ui.CARD_SOFT, 2f)
-            }, LinearLayout.LayoutParams(0, dp(3f), 1f - ratio))
+            track.addView(View(this), LinearLayout.LayoutParams(0, dp(4f), 1f - ratio))
         }
         wrap.addView(track, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(3f)
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(4f)
         ).also {
-            it.topMargin = dp(8f)
+            it.topMargin = dp(Ui.Space.S)
             it.leftMargin = dp(50f)
             it.rightMargin = dp(4f)
         })
@@ -404,6 +404,14 @@ class MainActivity : Activity() {
 
     // ================= 规则 =================
 
+    /**
+     * 拦截规则卡（0.9.12 重做）。
+     *
+     * 参照 iOS「设置」的分组列表：一个开关一行，左边标题 + 解释两行，右边开关；
+     * 行与行之间用缩进分割线（从文字左边缘开始，不对齐到卡片边缘），
+     * 按钮统一沉到底部、用中性底色，不再每个操作都染成品牌色——
+     * 一屏全是青绿色块的时候，用户反而找不到重点。
+     */
     private fun buildRuleCard(): LinearLayout {
         val card = Ui.card(this)
         card.addView(Ui.sectionTitle(this, "拦截规则"))
@@ -413,52 +421,52 @@ class MainActivity : Activity() {
             "仅应用切前台后 10 秒内识别，跳过片头等控件不会误触",
             AppPrefs.splashSkipEnabled
         ) { AppPrefs.splashSkipEnabled = it })
-        card.addView(Ui.divider(this), dividerParams())
+        card.addView(Ui.insetDivider(this, 0f))
         card.addView(switchItem(
             "广告 SDK 全屏页自动关闭",
             "穿山甲 / 优量汇 / AdMob 等约 20 家广告页",
             AppPrefs.adActivityEnabled
         ) { AppPrefs.adActivityEnabled = it })
-        card.addView(Ui.divider(this), dividerParams())
+        card.addView(Ui.insetDivider(this, 0f))
         card.addView(switchItem(
             "误触跳转自动返回",
             "开屏时被广告弹到名单内的电商 / 应用商店会立刻返回；自己打开这些应用不受影响",
             AppPrefs.autoBackEnabled
         ) { AppPrefs.autoBackEnabled = it })
-
-        card.addView(Ui.divider(this), dividerParams())
+        card.addView(Ui.insetDivider(this, 0f))
         card.addView(switchItem(
             "图片广告盲点兜底",
-            "开屏页整页只有一张图、无障碍读不到任何文字时，点击屏幕右上角。判定条件严格（可见文字不超过 4 个），只在图片广告页生效",
+            "整页只有一张图、无障碍读不到文字时点屏幕右上角。判定严格，仅在图片广告页生效",
             AppPrefs.blindTapEnabled
         ) { AppPrefs.blindTapEnabled = it })
 
-        card.addView(Ui.divider(this), dividerParams())
-        card.addView(Ui.text(this, "应用名单", 14f, Ui.TEXT, bold = true).apply {
-            setPadding(0, dp(14f), 0, 0)
+        // ---- 应用名单分组 ----
+        card.addView(Ui.text(this, "应用名单", 13f, Ui.TEXT_2).apply {
+            typeface = Ui.medium()
+            letterSpacing = 0.02f
+            setPadding(0, dp(Ui.Space.XXL), 0, 0)
         })
         card.addView(Ui.caption(this,
-            "免拦截 = 这个应用里清屏完全不动手，连界面都不扫描。适合界面本身带右上角关闭角标、容易被当成开屏广告的对象（例如 QQ 转发图片被它关掉转发面板）。").apply {
-            setPadding(0, dp(4f), 0, 0)
-            setLineSpacing(dp(2f).toFloat(), 1f)
+            "免拦截 = 这个应用里清屏完全不动手，连界面都不扫描。适合界面本身带右上角关闭角标、容易被当成开屏广告的对象（例如 QQ 转发图片）。").apply {
+            setPadding(0, dp(Ui.Space.S), 0, 0)
         })
 
-        card.addView(Ui.tonalButton(this, "管理跳转返回名单") {
+        card.addView(Ui.neutralButton(this, "跳转返回名单", Ui.TEXT) {
             startActivity(Intent(this, AppPickerActivity::class.java)
                 .putExtra(AppPickerActivity.EXTRA_MODE, AppPickerActivity.MODE_JUMP))
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).also { it.topMargin = dp(12f) })
+        ).also { it.topMargin = dp(Ui.Space.M) })
 
         // 两个名单共用同一个编辑页，按钮上带计数，用户不用点进去才知道豁免了谁
-        val exempt = Ui.tonalButton(this, exemptLabel()) {
+        val exempt = Ui.neutralButton(this, exemptLabel(), Ui.TEXT) {
             startActivity(Intent(this, AppPickerActivity::class.java)
                 .putExtra(AppPickerActivity.EXTRA_MODE, AppPickerActivity.MODE_EXEMPT))
         }
         exemptBtn = exempt
         card.addView(exempt, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).also { it.topMargin = dp(8f) })
+        ).also { it.topMargin = dp(Ui.Space.S) })
         return card
     }
 
@@ -475,16 +483,16 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(14f), 0, dp(2f))
+            setPadding(0, dp(Ui.Space.L), 0, dp(2f))
         }
         val texts = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            setPadding(0, 0, dp(14f), 0)
+            setPadding(0, 0, dp(Ui.Space.M), 0)
         }
-        texts.addView(Ui.text(this, label, 14f, Ui.TEXT, bold = true))
-        texts.addView(Ui.text(this, sub, 11f, Ui.TEXT_3).apply {
-            setPadding(0, dp(4f), 0, 0)
+        texts.addView(Ui.text(this, label, 15f, Ui.TEXT))
+        texts.addView(Ui.text(this, sub, 12f, Ui.TEXT_3).apply {
+            setPadding(0, dp(Ui.Space.XS), 0, 0)
             setLineSpacing(dp(2f).toFloat(), 1f)
         })
         row.addView(texts)
@@ -504,17 +512,21 @@ class MainActivity : Activity() {
         })
         recentBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         card.addView(recentBox!!)
-        card.addView(Ui.tonalButton(this, "查看全部 / 复制") { showActions() },
+        card.addView(Ui.neutralButton(this, "查看全部 / 复制", Ui.TEXT) { showActions() },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).also { it.topMargin = dp(12f) })
+            ).also { it.topMargin = dp(Ui.Space.M) })
 
-        card.addView(Ui.divider(this), dividerParams())
-        card.addView(Ui.sectionTitle(this, "界面快照"))
+        // 第二个分组：用留白分组，不用横线。iOS 里同一张卡里两个分组之间
+        // 也是靠间距，而不是画一条线把卡片切开。
+        card.addView(Ui.text(this, "界面快照", 13f, Ui.TEXT_2).apply {
+            typeface = Ui.medium()
+            letterSpacing = 0.02f
+            setPadding(0, dp(Ui.Space.XXL), 0, 0)
+        })
         card.addView(Ui.caption(this,
             "更深一层的排查：某个应用没跳过时打开下面的开关，复现一次广告，再回来看整棵界面树。").apply {
-            setPadding(0, dp(6f), 0, 0)
-            setLineSpacing(dp(2f).toFloat(), 1f)
+            setPadding(0, dp(Ui.Space.S), 0, 0)
         })
         card.addView(switchItem(
             "记录界面快照",
@@ -522,10 +534,10 @@ class MainActivity : Activity() {
             AppPrefs.diagnosticsEnabled
         ) { AppPrefs.diagnosticsEnabled = it })
 
-        card.addView(Ui.tonalButton(this, "查看界面快照") { showDiag() },
+        card.addView(Ui.neutralButton(this, "查看界面快照", Ui.TEXT) { showDiag() },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).also { it.topMargin = dp(12f) })
+            ).also { it.topMargin = dp(Ui.Space.M) })
         return card
     }
 
@@ -544,13 +556,23 @@ class MainActivity : Activity() {
         }
         val pm = packageManager
         for (a in acts.take(5)) {
-            val line = formatActionTime(a.at) + "   " + appLabel(pm, a.pkg) + "   " +
-                ruleName(a.rule) + " " + actionDetail(a) + " · " + actionResult(a.result)
-            box.addView(Ui.text(this, line, 12f, Ui.TEXT_2).apply {
-                setPadding(0, dp(7f), 0, 0)
+            // 时间单独一列、等宽对齐，看起来像日志而不像一句话
+            val lineRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dp(Ui.Space.S), 0, 0)
+            }
+            lineRow.addView(Ui.text(this, formatActionTime(a.at), 11f, Ui.TEXT_3).apply {
+                typeface = Ui.numberFace()
+                fontFeatureSettings = "tnum"
+            }, LinearLayout.LayoutParams(dp(58f), ViewGroup.LayoutParams.WRAP_CONTENT))
+            val body = appLabel(pm, a.pkg) + "  " + ruleName(a.rule) + " " +
+                actionDetail(a) + " · " + actionResult(a.result)
+            lineRow.addView(Ui.text(this, body, 12f, Ui.TEXT_2).apply {
                 maxLines = 1
                 ellipsize = TextUtils.TruncateAt.END
-            })
+            }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            box.addView(lineRow)
         }
     }
 
@@ -646,28 +668,30 @@ class MainActivity : Activity() {
         for (t in lines) {
             val r = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(9f), 0, 0)
+                setPadding(0, dp(Ui.Space.M), 0, 0)
             }
+            // 项目符号改成 4dp 的小圆点，颜色降到 TEXT_3：这类说明是"注脚"，
+            // 不该用品牌色去强调——一屏里强调色超过两处就等于没有强调。
             r.addView(View(this).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(Ui.BRAND)
+                    setColor(Ui.TEXT_3)
                 }
-            }, LinearLayout.LayoutParams(dp(5f), dp(5f)).also {
+            }, LinearLayout.LayoutParams(dp(4f), dp(4f)).also {
                 it.gravity = Gravity.TOP
                 it.topMargin = dp(6f)
             })
             r.addView(Ui.caption(this, t).apply {
-                setPadding(dp(9f), 0, 0, 0)
+                setPadding(dp(Ui.Space.M), 0, 0, 0)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             })
             card.addView(r)
         }
         card.addView(buildBatteryRow())
-        card.addView(Ui.tonalButton(this, "查看详细说明与系统设置指引") { showGuidance() },
+        card.addView(Ui.neutralButton(this, "查看详细说明与系统设置指引", Ui.TEXT) { showGuidance() },
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).also { it.topMargin = dp(16f) })
+            ).also { it.topMargin = dp(Ui.Space.XL) })
         return card
     }
 
@@ -682,18 +706,18 @@ class MainActivity : Activity() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(14f), 0, 0)
+            setPadding(dp(Ui.Space.M), dp(Ui.Space.M), dp(Ui.Space.M), dp(Ui.Space.M))
             isClickable = true
-            background = Ui.ripple(this@MainActivity, Ui.CARD, 12f)
+            background = Ui.ripple(this@MainActivity, Ui.CARD_SOFT, Ui.Radius.INNER)
             setOnClickListener { requestIgnoreBattery() }
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
-        col.addView(Ui.text(this, "电池优化豁免", 14f, Ui.TEXT, bold = true))
+        col.addView(Ui.text(this, "电池优化豁免", 14f, Ui.TEXT))
         batterySub = Ui.text(this, "", 11f, Ui.TEXT_3).apply {
-            setPadding(0, dp(3f), 0, 0)
+            setPadding(0, dp(Ui.Space.XS), 0, 0)
         }
         col.addView(batterySub)
         row.addView(col)
@@ -707,7 +731,12 @@ class MainActivity : Activity() {
             setPadding(dp(10f), dp(4f), dp(10f), dp(4f))
         }
         row.addView(batteryState)
-        return row
+        // 顶部留白用 padding 撑，外面再包一层才能和上面的说明列表分开
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(Ui.Space.L), 0, 0)
+            addView(row)
+        }
     }
 
     private fun isIgnoringBattery(): Boolean = try {

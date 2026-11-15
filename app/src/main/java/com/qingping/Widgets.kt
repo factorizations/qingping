@@ -1,26 +1,31 @@
 package com.qingping
 
-import android.animation.ValueAnimator
 import android.content.Context
-import android.os.SystemClock
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
+import android.graphics.Shader
 import android.util.TypedValue
 import android.view.View
-import android.view.animation.LinearInterpolator
 import kotlin.math.min
 
 /**
- * 自绘控件（0.9 新增）：系统控件样式受 ROM 主题影响太大，
+ * 自绘控件（0.9.12 重做）：系统控件样式受 ROM 主题影响太大，
  * 自绘才能保证在小米/澎湃 OS、类原生、Android 15 上长得一样。
  */
 
-/** 颜色线性插值，t ∈ [0,1] */
-/** 状态光环的重绘间隔（约 30fps） */
+/**
+ * 状态环的步进参数。
+ *
+ * 目标是「约 30fps + 一圈 1.1 秒」：1100ms ÷ 33ms ≈ 33 步，360° ÷ 33 ≈ 10.9°。
+ * 角度增量恒定是匀速转动的关键——用时间来算角度会因为掉帧而忽快忽慢。
+ */
 private const val FRAME_INTERVAL_MS = 33L
+private const val STEP_DEG = 360f / 33f
 
+/** 颜色线性插值，t ∈ [0,1] */
 private fun lerpColor(a: Int, b: Int, t: Float): Int {
     val k = t.coerceIn(0f, 1f)
     val ar = (a shr 16) and 0xFF
@@ -38,8 +43,21 @@ private fun lerpColor(a: Int, b: Int, t: Float): Int {
 }
 
 /**
- * 状态环：服务运行中时有一小段弧在转，静止时是一个完整的淡环 + 中心实心点。
+ * 状态光环：服务运行中时有一小段弧在转，静止时是一个完整的淡环 + 中心实心点。
  * 只做状态指示，不承载任何数据，所以不存在"进度"的误导。
+ *
+ * ## 为什么改成自己驱动帧（0.9.12）
+ *
+ * 旧实现用 `ValueAnimator` + 时间戳判断来"限帧"：动画仍按屏幕刷新率（120Hz）
+ * 每 8.3ms 回调一次，只是在回调里丢掉约 3/4 的帧。这带来两个问题：
+ *
+ * 1. **节奏不均**：33ms 与 8.3ms 不是整数倍关系，有效重绘落在 30fps 网格的
+ *    错位处，看起来一顿一顿——比匀速 30fps 更难受；
+ * 2. **白干**：动画照样每 8.3ms 唤醒一次主线程算插值再丢掉结果，省不下 CPU。
+ *
+ * 现在改成 `postOnAnimationDelayed` 自驱：每 33ms 走一个固定角度并重绘一次。
+ * 唤醒次数与重绘次数同时降到 1/4，角度增量恒定，转动是匀速的。
+ * 代价是主线程真卡顿时转速会变慢（而不是跳帧），对这种"呼吸感"指示器反而更自然。
  */
 class SpinnerRingView(ctx: Context) : View(ctx) {
 
@@ -48,18 +66,17 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        strokeWidth = 2.4f * d
+        strokeWidth = 2.2f * d
         color = Color.WHITE
     }
     private val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.WHITE
     }
-    // 复用同一个 RectF。原来每帧 new 一个，120Hz 屏上等于每秒制造 120 个短命对象。
+    // 复用同一个 RectF。每帧 new 一个的话，120Hz 屏上等于每秒制造 120 个短命对象。
     private val arcRect = RectF()
+
     private var angle = -90f
-    private var anim: ValueAnimator? = null
-    private var lastFrameAt = 0L
 
     /** 是否旋转（= 拦截引擎正在运行） */
     var running: Boolean = false
@@ -70,60 +87,29 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
             invalidate()
         }
 
+    /** 可见性：不可见时彻底停掉自驱，不留一个还在跑的 Runnable */
+    private var visible = false
+
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!running || !visible) return
+            angle = (angle + STEP_DEG) % 360f
+            invalidate()
+            // 用 postOnAnimationDelayed 而不是 postDelayed：它跟的是 VSYNC 时间轴，
+            // 不会在两次垂直同步之间插进去多画一帧。
+            postOnAnimationDelayed(this, FRAME_INTERVAL_MS)
+        }
+    }
+
     private fun startSpin() {
-        if (anim != null) return
-        lastFrameAt = 0L
-        val a = ValueAnimator.ofFloat(0f, 360f).apply {
-            duration = 1100L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
-            addUpdateListener {
-                // 限到约 30fps。这个光环只是个"服务在跑"的状态指示，跟着 120Hz
-                // 满帧转圈等于让 GPU 常驻有活干，对一个后台常驻服务不划算；
-                // 30fps 看起来仍然顺滑，一秒钟却少重绘 90 次。
-                val now = SystemClock.uptimeMillis()
-                if (now - lastFrameAt < FRAME_INTERVAL_MS) return@addUpdateListener
-                lastFrameAt = now
-                angle = (it.animatedValue as Float) - 90f
-                invalidate()
-            }
+        if (visible && running) {
+            removeCallbacks(tick)
+            postOnAnimationDelayed(tick, FRAME_INTERVAL_MS)
         }
-        anim = a
-        a.start()
-    }
-
-    /** 页面不可见时挂起动画（保留当前角度，回来接着转） */
-    private fun pauseSpin() {
-        val a = anim ?: return
-        if (!a.isPaused) a.pause()
-    }
-
-    private fun resumeSpin() {
-        val a = anim ?: return
-        if (a.isPaused) {
-            lastFrameAt = 0L
-            a.resume()
-        }
-    }
-
-    override fun onVisibilityChanged(changedView: View, visibility: Int) {
-        super.onVisibilityChanged(changedView, visibility)
-        if (visibility == VISIBLE) resumeSpin() else pauseSpin()
-    }
-
-    override fun onWindowVisibilityChanged(visibility: Int) {
-        super.onWindowVisibilityChanged(visibility)
-        if (visibility == VISIBLE) resumeSpin() else pauseSpin()
-    }
-
-    override fun onDetachedFromWindow() {
-        stopSpin()
-        super.onDetachedFromWindow()
     }
 
     private fun stopSpin() {
-        anim?.cancel()
-        anim = null
+        removeCallbacks(tick)
         angle = -90f
     }
 
@@ -132,45 +118,88 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
         running = false
     }
 
+    override fun onVisibilityChanged(changedView: View, visibility: Int) {
+        super.onVisibilityChanged(changedView, visibility)
+        visible = visibility == VISIBLE
+        if (visible) startSpin() else removeCallbacks(tick)
+    }
+
+    override fun onWindowVisibilityChanged(visibility: Int) {
+        super.onWindowVisibilityChanged(visibility)
+        if (visibility == VISIBLE) {
+            visible = true
+            startSpin()
+        } else {
+            visible = false
+            removeCallbacks(tick)
+        }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        visible = isShown
+        if (visible && running) startSpin()
+    }
+
+    override fun onDetachedFromWindow() {
+        visible = false
+        removeCallbacks(tick)
+        running = false
+        super.onDetachedFromWindow()
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val side = (52f * d).toInt()
+        val side = (54f * d).toInt()
         setMeasuredDimension(side, side)
     }
 
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f
         val cy = height / 2f
-        val r = min(cx, cy) - ring.strokeWidth / 2f - 2f * d
+        val r = min(cx, cy) - ring.strokeWidth / 2f - 1f * d
 
-        ring.alpha = 56
+        // 底环：很淡，只提供"这是一个环"的轮廓
+        ring.alpha = 48
         canvas.drawCircle(cx, cy, r, ring)
-        ring.alpha = 255
 
         if (running) {
+            // 主弧：不透明；尾端再加一小段半透明弧，做出"拖动残影"的速度感
+            ring.alpha = 255
             arcRect.set(cx - r, cy - r, cx + r, cy + r)
-            canvas.drawArc(arcRect, angle, 92f, false, ring)
+            canvas.drawArc(arcRect, angle, 78f, false, ring)
+
+            ring.alpha = 90
+            canvas.drawArc(arcRect, angle - 26f, 22f, false, ring)
         } else {
-            canvas.drawCircle(cx, cy, 4.2f * d, core)
+            ring.alpha = 255
+            canvas.drawCircle(cx, cy, 4f * d, core)
         }
+        ring.alpha = 255
     }
 }
 
 /**
  * 自绘开关：系统 Switch 在 MIUI 上会被套成橙色胶囊、在类原生上是灰绿，
  * 自绘保证配色统一，并且带弹性动画。
+ *
+ * 0.9.12：去掉 `setLayerType(LAYER_TYPE_SOFTWARE)`。原本是为了让
+ * `setShadowLayer` 生效，但那等于让这个 View 放弃硬件加速、每帧在软件层重绘。
+ * 现在不用阴影，改用一个稍大的半透明圆模拟"拇指落在轨道上的厚度"，
+ * 效果接近，代价几乎为零。
  */
 class ToggleView(ctx: Context, initiallyOn: Boolean, private val onToggle: (Boolean) -> Unit) : View(ctx) {
 
     private val d = ctx.resources.displayMetrics.density
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val halo = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val thumb = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.WHITE
     }
     private var progress = if (initiallyOn) 1f else 0f
-    private var animator: ValueAnimator? = null
+    private var animator: android.animation.ValueAnimator? = null
 
-    private val offColor: Int get() = if (Ui.night) 0xFF36444B.toInt() else 0xFFD3DDE2.toInt()
+    private val offColor: Int get() = if (Ui.night) 0xFF333F46.toInt() else 0xFFD6DDE1.toInt()
     private val onColor: Int get() = Ui.BRAND
 
     var isOn: Boolean = initiallyOn
@@ -182,18 +211,18 @@ class ToggleView(ctx: Context, initiallyOn: Boolean, private val onToggle: (Bool
 
     init {
         isClickable = true
-        setLayerType(LAYER_TYPE_SOFTWARE, null)
         setOnClickListener {
             isOn = !isOn
             onToggle(isOn)
         }
-        thumb.setShadowLayer(1.6f * d, 0f, 0.8f * d, 0x40000000)
     }
 
     private fun animateTo(target: Float) {
         animator?.cancel()
-        val a = ValueAnimator.ofFloat(progress, target).apply {
-            duration = 170L
+        val a = android.animation.ValueAnimator.ofFloat(progress, target).apply {
+            duration = 190L
+            // 轻微回弹：iOS 开关按下去的那一下就是这种手感，过硬会显得廉价
+            interpolator = android.view.animation.PathInterpolator(0.32f, 0.72f, 0f, 1f)
             addUpdateListener {
                 progress = it.animatedValue as Float
                 invalidate()
@@ -204,7 +233,7 @@ class ToggleView(ctx: Context, initiallyOn: Boolean, private val onToggle: (Bool
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        setMeasuredDimension((46f * d).toInt(), (28f * d).toInt())
+        setMeasuredDimension((48f * d).toInt(), (30f * d).toInt())
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -218,13 +247,21 @@ class ToggleView(ctx: Context, initiallyOn: Boolean, private val onToggle: (Bool
         val pad = 3f * d
         val rad = r - pad
         val cx = r + (w - 2f * r) * progress
-        canvas.drawCircle(cx, h / 2f, rad, thumb)
+        val cy = h / 2f
+
+        // 拇指落点阴影：一个略微下移、颜色很淡的圆，代替真实阴影
+        halo.color = 0x1A000000
+        canvas.drawCircle(cx, cy + 0.6f * d, rad * 0.98f, halo)
+        canvas.drawCircle(cx, cy, rad, thumb)
     }
 }
 
 /**
  * 近 N 天拦截趋势的迷你柱状图。
- * 今天用品牌色实心柱，越早越淡；数值为 0 的日子画一条 3dp 的底色短线，保持节奏感。
+ *
+ * 0.9.12 重做视觉：柱子更细、顶部圆角更圆（ios 的胶囊柱），
+ * 今天用渐变色柱 + 更实的标签，其余按时间由近到远递减饱和度。
+ * 零值的日子画一条很矮的胶囊而不是细线，保持节奏又不会显得"断档"。
  */
 class MiniBarsView(ctx: Context) : View(ctx) {
 
@@ -237,6 +274,7 @@ class MiniBarsView(ctx: Context) : View(ctx) {
         textAlign = Paint.Align.CENTER
         isSubpixelText = true
     }
+    private val rect = RectF()
 
     fun setData(v: List<Int>, l: List<String>) {
         values = v
@@ -252,7 +290,7 @@ class MiniBarsView(ctx: Context) : View(ctx) {
         val h = if (View.MeasureSpec.getMode(heightMeasureSpec) == View.MeasureSpec.EXACTLY) {
             View.MeasureSpec.getSize(heightMeasureSpec)
         } else {
-            (92f * d).toInt()
+            (96f * d).toInt()
         }
         setMeasuredDimension(w, h)
     }
@@ -260,19 +298,21 @@ class MiniBarsView(ctx: Context) : View(ctx) {
     override fun onDraw(canvas: Canvas) {
         val n = values.size
         if (n == 0) {
-            txt.textSize = sp(11f)
+            txt.textSize = sp(12f)
             txt.color = Ui.TEXT_3
+            txt.textAlign = Paint.Align.CENTER
             canvas.drawText("暂无数据", width / 2f, height / 2f, txt)
             return
         }
 
         val band = width.toFloat() / n
-        val labelSize = sp(10f)
-        val labelH = labelSize * 1.9f
+        val labelSize = sp(10.5f)
+        val labelH = labelSize * 2.0f
         val chartBottom = height - labelH
-        val chartTop = sp(13f)
+        val chartTop = sp(14f)
         val maxV = (values.maxOrNull() ?: 0).coerceAtLeast(1)
-        val barW = min(band * 0.44f, 22f * d)
+        // 更细的柱子：band 的 36%，上限 20dp。细柱 + 大留白是高级感的主要来源
+        val barW = min(band * 0.36f, 20f * d)
         val radius = barW / 2f
 
         txt.textAlign = Paint.Align.CENTER
@@ -282,37 +322,47 @@ class MiniBarsView(ctx: Context) : View(ctx) {
             val v = values[i]
             val isToday = i == n - 1
 
-            val hRatio = v.toFloat() / maxV
             val avail = chartBottom - chartTop
-            val bh = if (v <= 0) 3f * d else (avail * hRatio).coerceAtLeast(6f * d)
+            val bh = if (v <= 0) 4f * d else (avail * (v.toFloat() / maxV)).coerceAtLeast(8f * d)
             val top = chartBottom - bh
-
-            // 时间越近颜色越实
-            val t = if (n == 1) 1f else (i.toFloat() / (n - 1)) * 0.75f
-            bar.color = if (v <= 0) {
-                if (Ui.night) 0xFF2E3B41.toInt() else 0xFFE3EAED.toInt()
-            } else {
-                lerpColor(Ui.BRAND_SOFT, Ui.BRAND, 0.45f + t * 0.55f)
-            }
-
             val left = cx - barW / 2f
             val right = cx + barW / 2f
-            if (isToday && v > 0) {
-                // 今天的柱子加一圈淡底，作为视觉锚点
-                bar.color = Ui.BRAND
+
+            if (v <= 0) {
+                bar.color = if (Ui.night) 0xFF252E34.toInt() else 0xFFE6EAED.toInt()
+                bar.shader = null
+                rect.set(left, top, right, chartBottom)
+                canvas.drawRoundRect(rect, radius, radius, bar)
+            } else if (isToday) {
+                // 今天：上深下浅的渐变，视觉锚点，但亮度克制
+                bar.shader = LinearGradient(
+                    0f, top, 0f, chartBottom,
+                    Ui.BRAND,
+                    lerpColor(Ui.BRAND, Ui.BRAND_SOFT, 0.55f),
+                    Shader.TileMode.CLAMP
+                )
+                rect.set(left, top, right, chartBottom)
+                canvas.drawRoundRect(rect, radius, radius, bar)
+                bar.shader = null
+            } else {
+                // 历史：按"越早越淡"降饱和度，最低保到能看见
+                val t = if (n <= 1) 0f else i.toFloat() / (n - 2).coerceAtLeast(1)
+                bar.color = lerpColor(Ui.BRAND_SOFT, Ui.BRAND, 0.35f + t.coerceIn(0f, 1f) * 0.45f)
+                bar.shader = null
+                rect.set(left, top, right, chartBottom)
+                canvas.drawRoundRect(rect, radius, radius, bar)
             }
-            canvas.drawRoundRect(left, top, right, chartBottom, radius, radius, bar)
 
             if (v > 0) {
                 txt.textSize = sp(10f)
-                txt.color = if (isToday) Ui.BRAND_DEEP else Ui.TEXT_2
-                canvas.drawText(v.toString(), cx, top - 4f * d, txt)
+                txt.color = if (isToday) Ui.BRAND_DEEP else Ui.TEXT_3
+                canvas.drawText(v.toString(), cx, top - 5f * d, txt)
             }
 
             if (i < labels.size) {
                 txt.textSize = labelSize
                 txt.color = if (isToday) Ui.BRAND_DEEP else Ui.TEXT_3
-                canvas.drawText(labels[i], cx, height - 3f * d, txt)
+                canvas.drawText(labels[i], cx, height - 2f * d, txt)
             }
         }
     }

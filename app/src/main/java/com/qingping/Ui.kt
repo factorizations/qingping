@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -13,17 +14,26 @@ import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * 设计系统（0.9 起）：颜色 / 尺寸 / 字体 / 组件工厂。
+ * 设计系统（0.9.12 重做）。
  *
- * 原则：
- * 1) 零第三方依赖，全部用 android.graphics 与原生 View 拼装；
- * 2) 深浅色双主题，跟随系统 uiMode，不做应用内切换（少一处状态，少一处出错）；
- * 3) 颜色一律走这里的语义化命名，界面上不出现散落的色值常量；
- * 4) 品牌色取青绿，与「清屏」的清爽感对位，也避开蓝色系工具类 App 的雷同。
+ * 这一版把"能看"升级为"有秩序"，参照的是 iOS HIG 与 Material 3 里比较稳的那部分做法：
+ *
+ * 1. **8pt 网格**：所有间距、圆角、图标尺寸都落在 4 的倍数上，视觉节奏才整齐。
+ *    以前散落着 11/15/17/22dp，单看每个都还行，堆在一屏就显脏。
+ * 2. **层级靠三件事，不靠色块**：字重、字号、透明度。卡片只用一层极淡的底色 +
+ *    1dp 高度，不再靠深色描边去"框"出边界——描边是网页思维，原生界面里
+ *    阴影和留白更高级。
+ * 3. **语义色收敛**：文字只保留三级（主 / 次 / 三级），状态色只用于真正需要
+ *    吸引注意的地方（未授权、异常）。一屏里的强调色不超过两处。
+ * 4. **深色不是浅色反相**：深色下用降低饱和度的品牌色、几乎不加阴影，
+ *    靠底色深浅分层。
+ *
+ * 依然是零第三方依赖，全部原生 View + android.graphics 拼装。
  */
 object Ui {
 
@@ -39,58 +49,86 @@ object Ui {
 
     // ---------------- 色板 ----------------
 
-    /** 页面底色 */
-    val BG: Int get() = if (night) 0xFF0D1316.toInt() else 0xFFF2F5F7.toInt()
+    /**
+     * 页面底色。
+     *
+     * iOS 的 grouped 列表用的是「灰底 + 白卡」，这里同理：浅色下底色比卡片明显
+     * 更深一档，卡片才"浮"得起来；深色下反过来，底色比卡片更深，靠明度分层。
+     */
+    val BG: Int get() = if (night) 0xFF0A0E11.toInt() else 0xFFF2F3F5.toInt()
 
     /** 卡片底色 */
-    val CARD: Int get() = if (night) 0xFF171F23.toInt() else 0xFFFFFFFF.toInt()
+    val CARD: Int get() = if (night) 0xFF141A1E.toInt() else 0xFFFFFFFF.toInt()
 
-    /** 卡片内的次级块（输入框、内嵌条） */
-    val CARD_SOFT: Int get() = if (night) 0xFF1F292E.toInt() else 0xFFF5F8F9.toInt()
+    /** 卡片内的次级块（输入框、内嵌条、列表按下态） */
+    val CARD_SOFT: Int get() = if (night) 0xFF1C2429.toInt() else 0xFFF5F6F8.toInt()
 
-    /** 描边 / 分割线 */
-    val OUTLINE: Int get() = if (night) 0xFF2A353B.toInt() else 0xFFE6EBEE.toInt()
+    /** 更深的第三层（滑块轨道、占位块） */
+    val CARD_DEEP: Int get() = if (night) 0xFF232D33.toInt() else 0xFFEBEDF0.toInt()
+
+    /** 描边 / 分割线：只用在真正需要"分栏"的地方，一屏最多两三处 */
+    val OUTLINE: Int get() = if (night) 0xFF232C32.toInt() else 0xFFE8EAED.toInt()
 
     /** 主文字 */
-    val TEXT: Int get() = if (night) 0xFFE9EFF1.toInt() else 0xFF131F26.toInt()
+    val TEXT: Int get() = if (night) 0xFFF0F2F4.toInt() else 0xFF181C20.toInt()
 
     /** 次级文字 */
-    val TEXT_2: Int get() = if (night) 0xFF90A0A8.toInt() else 0xFF62727B.toInt()
+    val TEXT_2: Int get() = if (night) 0xFF98A3AB.toInt() else 0xFF6B7379.toInt()
 
     /** 三级文字 / 占位 */
-    val TEXT_3: Int get() = if (night) 0xFF6B7A82.toInt() else 0xFF97A5AC.toInt()
+    val TEXT_3: Int get() = if (night) 0xFF69737A.toInt() else 0xFF9AA1A7.toInt()
 
     /** 品牌主色 */
-    val BRAND: Int get() = if (night) 0xFF3FD3BC.toInt() else 0xFF0BA391.toInt()
+    val BRAND: Int get() = if (night) 0xFF35C9B3.toInt() else 0xFF0E9E8C.toInt()
 
     /** 品牌深色（用于浅色底上的文字与按下态） */
-    val BRAND_DEEP: Int get() = if (night) 0xFF7CE8D6.toInt() else 0xFF08776B.toInt()
+    val BRAND_DEEP: Int get() = if (night) 0xFF6BE3D0.toInt() else 0xFF0A7A6C.toInt()
 
     /** 品牌浅底 */
-    val BRAND_SOFT: Int get() = if (night) 0xFF10352F.toInt() else 0xFFDFF3EF.toInt()
+    val BRAND_SOFT: Int get() = if (night) 0xFF12302B.toInt() else 0xFFE2F3EF.toInt()
 
     /** 品牌浅底上的文字 */
-    val ON_BRAND_SOFT: Int get() = if (night) 0xFF9CF0E0.toInt() else 0xFF04443C.toInt()
+    val ON_BRAND_SOFT: Int get() = if (night) 0xFF8FEDDD.toInt() else 0xFF08453D.toInt()
 
-    val OK: Int get() = if (night) 0xFF45D08B.toInt() else 0xFF12A150.toInt()
-    val OK_SOFT: Int get() = if (night) 0xFF10301F.toInt() else 0xFFE4F7EC.toInt()
-    val WARN: Int get() = if (night) 0xFFFFC24D.toInt() else 0xFFC77700.toInt()
-    val WARN_SOFT: Int get() = if (night) 0xFF33280F.toInt() else 0xFFFFF3DE.toInt()
-    val DANGER: Int get() = if (night) 0xFFFF7B72.toInt() else 0xFFD64545.toInt()
-    val DANGER_SOFT: Int get() = if (night) 0xFF3A1D1D.toInt() else 0xFFFCE9E9.toInt()
+    val OK: Int get() = if (night) 0xFF3ECD85.toInt() else 0xFF0F9F55.toInt()
+    val OK_SOFT: Int get() = if (night) 0xFF0E2C1D.toInt() else 0xFFE4F6EB.toInt()
+    val WARN: Int get() = if (night) 0xFFF0B23C.toInt() else 0xFFB87200.toInt()
+    val WARN_SOFT: Int get() = if (night) 0xFF2F2510.toInt() else 0xFFFFF2DC.toInt()
+    val DANGER: Int get() = if (night) 0xFFF76C62.toInt() else 0xFFC93B3B.toInt()
+    val DANGER_SOFT: Int get() = if (night) 0xFF331A1A.toInt() else 0xFFFBE9E9.toInt()
 
     /** 顶部 Hero 卡渐变起点 */
-    val HERO_FROM: Int get() = if (night) 0xFF137A6E.toInt() else 0xFF14B9A4.toInt()
+    val HERO_FROM: Int get() = if (night) 0xFF0E5F56.toInt() else 0xFF14B3A0.toInt()
 
     /** 顶部 Hero 卡渐变终点 */
-    val HERO_TO: Int get() = if (night) 0xFF0C3B34.toInt() else 0xFF077A6E.toInt()
+    val HERO_TO: Int get() = if (night) 0xFF0A2E2A.toInt() else 0xFF07766B.toInt()
 
-    // ---------------- 尺寸与字体 ----------------
+    // ---------------- 尺寸 ----------------
+
+    /** 8pt 网格上的间距阶梯，用来避免随手写 13/17/21 这类数字 */
+    object Space {
+        const val XS = 4f
+        const val S = 8f
+        const val M = 12f
+        const val L = 16f
+        const val XL = 20f
+        const val XXL = 24f
+        const val XXXL = 32f
+    }
+
+    /** 圆角阶梯 */
+    object Radius {
+        const val INNER = 12f
+        const val BUTTON = 14f
+        const val CARD = 20f
+        const val HERO = 26f
+    }
 
     fun dp(ctx: Context, v: Float): Int = (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
 
     private var mediumFace: Typeface? = null
     private var boldFace: Typeface? = null
+    private var numberFace: Typeface? = null
 
     /** 中文标题用的中等字重，比 DEFAULT_BOLD 秀气，比常规体有分量 */
     fun medium(): Typeface {
@@ -106,6 +144,20 @@ object Ui {
         val t = try { Typeface.create("sans-serif", Typeface.BOLD) } catch (_: Throwable) { null }
         val r = t ?: Typeface.DEFAULT_BOLD
         boldFace = r
+        return r
+    }
+
+    /**
+     * 大数字专用字面：等宽数字 + 轻微光学收窄。
+     *
+     * 用 sans-serif-medium 而不是 DEFAULT_BOLD：数字在 34~40sp 这个尺寸上，
+     * BOLD 会显得笨重，medium 才有 iOS「大标题数字」那种克制感。
+     */
+    fun numberFace(): Typeface {
+        numberFace?.let { return it }
+        val t = try { Typeface.create("sans-serif-medium", Typeface.NORMAL) } catch (_: Throwable) { null }
+        val r = t ?: Typeface.DEFAULT
+        numberFace = r
         return r
     }
 
@@ -126,33 +178,50 @@ object Ui {
 
     fun pill(ctx: Context, color: Int): GradientDrawable = round(ctx, color, 999f)
 
-    /** 卡片背景：深色下补一道描边，否则纯色块在深底上会糊成一片 */
+    /** 卡片背景：浅色下纯白无描边（靠底色对比 + 阴影分层），深色下补一道极淡描边 */
     fun cardBg(ctx: Context): GradientDrawable =
-        if (night) roundStroke(ctx, CARD, 22f, OUTLINE) else round(ctx, CARD, 22f)
+        if (night) roundStroke(ctx, CARD, Radius.CARD, OUTLINE) else round(ctx, CARD, Radius.CARD)
+
+    /** 给卡片加上一层 1dp 高度的软阴影（深色下不加，加了也看不见） */
+    fun liftCard(v: View, ctx: Context, dpValue: Float = 1f) {
+        if (!night) v.elevation = dp(ctx, dpValue).toFloat()
+    }
 
     /** 带水波纹的圆角可点区域 */
     fun ripple(ctx: Context, baseColor: Int, radiusDp: Float): Drawable {
         val content = round(ctx, baseColor, radiusDp)
         return RippleDrawable(
-            ColorStateList.valueOf(if (night) 0x33FFFFFF else 0x14000000),
+            ColorStateList.valueOf(if (night) 0x1FFFFFFF else 0x12000000),
             content,
             null
         )
     }
 
-    /** 主按钮：品牌色填充 + 白字 */
+    /** 无底色的水波纹（列表行用） */
+    fun rippleTransparent(ctx: Context, radiusDp: Float = 0f): Drawable =
+        RippleDrawable(
+            ColorStateList.valueOf(if (night) 0x1FFFFFFF else 0x10000000),
+            null,
+            round(ctx, Color.WHITE, radiusDp)
+        )
+
+    // ---------------- 按钮 ----------------
+
+    /** 主按钮：品牌色填充 + 高对比文字，按下态压暗 */
     fun primaryButton(ctx: Context, label: String, onClick: (View) -> Unit): TextView =
         TextView(ctx).apply {
             text = label
             textSize = 15f
             typeface = medium()
+            letterSpacing = 0.01f
             setTextColor(if (night) 0xFF04211D.toInt() else 0xFFFFFFFF.toInt())
             gravity = Gravity.CENTER
+            includeFontPadding = false
             background = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_pressed), round(ctx, BRAND_DEEP, 16f))
-                addState(intArrayOf(), round(ctx, BRAND, 16f))
+                addState(intArrayOf(android.R.attr.state_pressed), round(ctx, BRAND_DEEP, Radius.BUTTON))
+                addState(intArrayOf(), round(ctx, BRAND, Radius.BUTTON))
             }
-            setPadding(dp(ctx, 18f), dp(ctx, 13f), dp(ctx, 18f), dp(ctx, 13f))
+            setPadding(dp(ctx, Space.XL), dp(ctx, 15f), dp(ctx, Space.XL), dp(ctx, 15f))
             setOnClickListener { onClick(it) }
         }
 
@@ -164,8 +233,23 @@ object Ui {
             typeface = medium()
             setTextColor(ON_BRAND_SOFT)
             gravity = Gravity.CENTER
-            background = ripple(ctx, BRAND_SOFT, 16f)
-            setPadding(dp(ctx, 16f), dp(ctx, 12f), dp(ctx, 16f), dp(ctx, 12f))
+            includeFontPadding = false
+            background = ripple(ctx, BRAND_SOFT, Radius.BUTTON)
+            setPadding(dp(ctx, Space.L), dp(ctx, 13f), dp(ctx, Space.L), dp(ctx, 13f))
+            setOnClickListener { onClick(it) }
+        }
+
+    /** 中性按钮：用于"清空 / 取消"这类不该抢注意力的动作 */
+    fun neutralButton(ctx: Context, label: String, color: Int, onClick: (View) -> Unit): TextView =
+        TextView(ctx).apply {
+            text = label
+            textSize = 14f
+            typeface = medium()
+            setTextColor(color)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            background = ripple(ctx, CARD_SOFT, Radius.BUTTON)
+            setPadding(dp(ctx, Space.L), dp(ctx, 13f), dp(ctx, Space.L), dp(ctx, 13f))
             setOnClickListener { onClick(it) }
         }
 
@@ -176,7 +260,8 @@ object Ui {
             textSize = 13f
             setTextColor(color)
             gravity = Gravity.CENTER
-            setPadding(dp(ctx, 10f), dp(ctx, 8f), dp(ctx, 10f), dp(ctx, 8f))
+            includeFontPadding = false
+            setPadding(dp(ctx, Space.S), dp(ctx, Space.S), dp(ctx, Space.S), dp(ctx, Space.S))
             setOnClickListener { onClick(it) }
         }
 
@@ -189,16 +274,36 @@ object Ui {
             setTextColor(color)
             if (bold) typeface = medium()
             includeFontPadding = false
+            // 中文字距略微收紧更紧凑；英文/数字本来就窄，收紧会挤，所以按内容判断
+            letterSpacing = if (s.any { it.code > 0x2E80 }) -0.005f else 0f
         }
 
-    /** 卡片标题 */
+    /**
+     * 卡片标题。
+     *
+     * 参照 iOS 的分组列表：标题字号不必大，靠字重和字距拉开层级。
+     * 13sp + medium + 微增字距，比 15sp bold 更"安静"，每张卡都这么喊反而都不突出。
+     */
     fun sectionTitle(ctx: Context, s: String): TextView =
-        text(ctx, s, 15f, TEXT, bold = true)
+        TextView(ctx).apply {
+            text = s
+            textSize = 13f
+            setTextColor(TEXT_2)
+            typeface = medium()
+            includeFontPadding = false
+            letterSpacing = 0.02f
+        }
 
     /** 卡片副标题 / 说明 */
     fun caption(ctx: Context, s: String): TextView =
         text(ctx, s, 12f, TEXT_2).apply {
             setLineSpacing(dp(ctx, 3f).toFloat(), 1f)
+        }
+
+    /** 三级说明文字 */
+    fun hint(ctx: Context, s: String): TextView =
+        text(ctx, s, 11f, TEXT_3).apply {
+            setLineSpacing(dp(ctx, 2f).toFloat(), 1f)
         }
 
     /** 大数字：等宽数字，刷新时宽度不跳动 */
@@ -207,19 +312,34 @@ object Ui {
             text = s
             textSize = sizeSp
             setTextColor(color)
+            typeface = numberFace()
+            includeFontPadding = false
+            letterSpacing = -0.01f
+            fontFeatureSettings = "tnum"
+        }
+
+    /** 小徽标（次数、状态） */
+    fun badge(ctx: Context, s: String, textColor: Int, bgColor: Int): TextView =
+        TextView(ctx).apply {
+            text = s
+            textSize = 12f
+            setTextColor(textColor)
             typeface = medium()
             includeFontPadding = false
-            letterSpacing = 0.01f
-            fontFeatureSettings = "tnum"
+            gravity = Gravity.CENTER
+            background = pill(ctx, bgColor)
+            minWidth = dp(ctx, 30f)
+            setPadding(dp(ctx, 9f), dp(ctx, 4f), dp(ctx, 9f), dp(ctx, 4f))
         }
 
     // ---------------- 容器 ----------------
 
-    fun card(ctx: Context, paddingDp: Float = 18f, hPad: Float = 18f): LinearLayout =
+    fun card(ctx: Context, paddingDp: Float = Space.XL, hPad: Float = Space.XL): LinearLayout =
         LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg(ctx)
             setPadding(dp(ctx, hPad), dp(ctx, paddingDp), dp(ctx, hPad), dp(ctx, paddingDp))
+            liftCard(this, ctx)
         }
 
     /** 横向分割线 */
@@ -231,6 +351,13 @@ object Ui {
         setBackgroundColor(OUTLINE)
     }
 
+    /** 缩进分割线（列表行之间用，左缩进对齐文字而不是图标） */
+    fun insetDivider(ctx: Context, insetDp: Float): View = divider(ctx).apply {
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 1f)
+        ).also { it.leftMargin = dp(ctx, insetDp) }
+    }
+
     /** 小圆点（列表状态用） */
     fun dot(ctx: Context, color: Int, sizeDp: Float): View = View(ctx).apply {
         background = GradientDrawable().apply {
@@ -238,6 +365,67 @@ object Ui {
             setColor(color)
         }
         layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+    }
+
+    /** 圆形图标底座（空状态、行首用） */
+    fun iconCircle(ctx: Context, color: Int, sizeDp: Float): View = View(ctx).apply {
+        background = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(color)
+        }
+        layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+    }
+
+    /**
+     * 整行可点的列表项：左图标 / 中间两行文字 / 右侧控件。
+     *
+     * 抽出来是因为主界面、名单页、诊断页都要这种行，各写一遍难免细节漂移。
+     * minHeight 给到 56dp，符合触控目标下限；按下态用水波纹而不是变色，
+     * 滑动列表时不会出现"一行一直亮着"的残留。
+     */
+    fun listRow(
+        ctx: Context,
+        icon: Drawable?,
+        title: String,
+        subtitle: String?,
+        trailing: View?
+    ): LinearLayout {
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(ctx, 56f)
+            setPadding(dp(ctx, 0f), dp(ctx, 10f), dp(ctx, 0f), dp(ctx, 10f))
+            isClickable = true
+        }
+        if (icon != null) {
+            row.addView(ImageView(ctx).apply {
+                setImageDrawable(icon)
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                clipToOutline = true
+            }, LinearLayout.LayoutParams(dp(ctx, 38f), dp(ctx, 38f)))
+        }
+        val col = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                .also {
+                    it.leftMargin = if (icon != null) dp(ctx, Space.M) else 0
+                    it.rightMargin = dp(ctx, Space.S)
+                }
+        }
+        col.addView(text(ctx, title, 15f, TEXT).apply {
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        if (!subtitle.isNullOrEmpty()) {
+            col.addView(hint(ctx, subtitle).apply {
+                setPadding(0, dp(ctx, 3f), 0, 0)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            })
+        }
+        row.addView(col)
+        if (trailing != null) row.addView(trailing)
+        return row
     }
 
     // ---------------- 系统栏 ----------------
