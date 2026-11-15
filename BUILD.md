@@ -27,6 +27,16 @@ export ANDROID_SDK_ROOT="$ANDROID_HOME"
 
 首次构建约 2 分钟（要下载 AGP、Kotlin 插件），之后增量构建 20 秒左右。
 
+## 单元测试
+
+规则回归用例在 `app/src/test/java/com/qingping/RuleEngineTest.kt`，纯 JVM，不需要真机：
+
+```bash
+"D:/AI/去广告/_toolchain/gradle-8.9/bin/gradle.bat" --no-daemon --console=plain testDebugUnitTest
+```
+
+**必须从纯 ASCII 路径执行。** 测试 worker 的 classpath 是通过命令行传给子进程的，仓库放在 `D:\AI\去广告` 这种中文目录下会被按系统 ANSI 编码破坏，表现是 `ClassNotFoundException: com.qingping.RuleEngineTest`——注意编译和打包不走这条路，所以 `assembleDebug` 一直正常，容易误判成测试本身有问题。本机验证时把工程复制或链接到 `C:\qp-test` 之类路径再跑；CI 上路径是 ASCII，没这个坑。
+
 ## 两个 Windows 环境坑
 
 1. **非 ASCII 路径**：AGP 会直接拒绝中文目录，报 `Your project path contains non-ASCII characters`。加 `-Pandroid.overridePathCheck=true` 可绕过，实测资源处理、Kotlin 编译、打包全链路正常。真正的风险在旧版 AGP + Ninja 的 native 构建，本项目是纯 Kotlin，不受影响。

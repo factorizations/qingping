@@ -56,6 +56,18 @@ object StatsStore {
     /** 已经排了一次落盘任务，别重复排 */
     private var savePending = false
     private val handler = Handler(Looper.getMainLooper())
+
+    /**
+     * 最近动作日志：不管诊断开关开没开都记。
+     *
+     * 为什么和"界面快照"分开：快照要在会话里遍历整棵树、还得用户主动开开关，
+     * 回答的是"为什么没跳过"；动作日志只记"刚才点了什么"，回答的是
+     * "这一下到底是谁干的"。后者才是日常最常问的问题——被误拦、被误点、
+     * 键盘莫名弹出来，都需要一条时间线来定责，而不是一坨节点树。
+     */
+    private val actions = ArrayDeque<ActionEntry>()
+    private const val ACTION_MAX = 40
+
     private val saveRunnable = Runnable {
         savePending = false
         flush()
@@ -95,6 +107,11 @@ object StatsStore {
         s.lastAt = System.currentTimeMillis()
         s.lastFrom = from
         s.rules.merge(ruleId, 1, Int::plus)
+        markDirty()
+    }
+
+    /** 打脏标记并按 2 秒节流排一次落盘（调用方已持有对象锁） */
+    private fun markDirty() {
         dirty = true
         // 固定 2 秒节流，而不是每次 record 都 remove + post 一遍。
         // 改写行为上等价（本来就最多 2 秒落一次盘），但省掉了每次拦截都碰一次
@@ -103,6 +120,30 @@ object StatsStore {
             savePending = true
             handler.postDelayed(saveRunnable, 2000)
         }
+    }
+
+    /**
+     * 记一条"刚做了什么"，不看诊断开关。
+     *
+     * rule 与 record() 的 ruleId 对齐（skip / close / jump）；
+     * result 是短词：click（发起点击）、success（确认生效）、giveup（放弃）、
+     * close（关广告页）、jump（误触返回）。
+     */
+    @Synchronized
+    fun recordAction(pkg: String, rule: String, detail: String, result: String) {
+        if (!::file.isInitialized || pkg.isBlank()) return
+        actions.addFirst(ActionEntry(System.currentTimeMillis(), pkg, rule, detail, result))
+        while (actions.size > ACTION_MAX) actions.removeLast()
+        markDirty()
+    }
+
+    @Synchronized fun actionSnapshot(): List<ActionEntry> = actions.toList()
+
+    @Synchronized
+    fun clearActions() {
+        actions.clear()
+        markDirty()
+        flush()
     }
 
     /**
@@ -224,6 +265,7 @@ object StatsStore {
     fun clear() {
         apps.clear()
         diag.clear()
+        actions.clear()
         dirty = true
         flush()
     }
@@ -264,6 +306,18 @@ object StatsStore {
                 darr.put(o)
             }
             root.put("diag", darr)
+
+            val aarr = JSONArray()
+            for (a in actions) {
+                val o = JSONObject()
+                o.put("at", a.at)
+                o.put("pkg", a.pkg)
+                o.put("rule", a.rule)
+                o.put("detail", a.detail)
+                o.put("result", a.result)
+                aarr.put(o)
+            }
+            root.put("actions", aarr)
             val json = root.toString()
             dirty = false
             val target = file
@@ -319,6 +373,19 @@ object StatsStore {
                 diag.addLast(DiagEntry(o.optLong("at"), o.optString("pkg"), o.optString("reason"), ns))
             }
             while (diag.size > DIAG_MAX) diag.removeLast()
+
+            val aarr = root.optJSONArray("actions")
+            if (aarr != null) for (i in 0 until aarr.length()) {
+                val o = aarr.getJSONObject(i)
+                actions.addLast(ActionEntry(
+                    o.optLong("at"),
+                    o.optString("pkg"),
+                    o.optString("rule"),
+                    o.optString("detail"),
+                    o.optString("result")
+                ))
+            }
+            while (actions.size > ACTION_MAX) actions.removeLast()
         } catch (t: Throwable) {
             Log.w(TAG, "load stats failed", t)
         }
@@ -331,4 +398,18 @@ class DiagEntry(
     val pkg: String,
     val reason: String,
     val nodes: List<String>
+)
+
+/**
+ * 最近动作日志的一条记录。
+ *
+ * detail 放命中的文案或控件 id（没有文案时写 "id:<x>"），
+ * result 取值见 recordAction 的注释。
+ */
+class ActionEntry(
+    val at: Long,
+    val pkg: String,
+    val rule: String,
+    val detail: String,
+    val result: String
 )

@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -75,6 +76,9 @@ class MainActivity : Activity() {
 
     /** 「管理免拦截应用」按钮：返回本页时要按名单大小更新计数 */
     private var exemptBtn: TextView? = null
+
+    /** 诊断卡里的「最近动作」列表 */
+    private var recentBox: LinearLayout? = null
     private var iconPumpPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -341,9 +345,18 @@ class MainActivity : Activity() {
         mid.addView(Ui.text(this, name, 14f, Ui.TEXT, bold = true))
         val ruleDesc = s.rules.entries.sortedByDescending { it.value }
             .joinToString(" · ") { (k, v) -> ruleName(k) + " " + v }
-        mid.addView(Ui.text(this, ruleDesc, 11f, Ui.TEXT_3).apply {
-            setPadding(0, dp(3f), 0, 0)
-        })
+        // 规则分布后面挂上"最近一次"，一眼看出这个应用最近是不是还在被拦
+        val last = ago(s.lastAt)
+        val sub = when {
+            last.isEmpty() -> ruleDesc
+            ruleDesc.isEmpty() -> "最近 " + last
+            else -> ruleDesc + " · 最近 " + last
+        }
+        if (sub.isNotEmpty()) {
+            mid.addView(Ui.text(this, sub, 11f, Ui.TEXT_3).apply {
+                setPadding(0, dp(3f), 0, 0)
+            })
+        }
         row.addView(mid)
 
         row.addView(TextView(this).apply {
@@ -483,15 +496,29 @@ class MainActivity : Activity() {
 
     private fun buildDiagCard(): LinearLayout {
         val card = Ui.card(this)
-        card.addView(Ui.sectionTitle(this, "识别诊断"))
+        card.addView(Ui.sectionTitle(this, "最近动作"))
         card.addView(Ui.caption(this,
-            "某个应用没跳过时，打开下面的开关，复现一次广告，再回来看界面快照。").apply {
+            "清屏每次动手（跳过 / 关广告页 / 误触返回）都记一条，不用打开任何开关。被误拦、被莫名其妙点了一下时，先看这里。").apply {
             setPadding(0, dp(6f), 0, 0)
+            setLineSpacing(dp(2f).toFloat(), 1f)
         })
+        recentBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        card.addView(recentBox!!)
+        card.addView(Ui.tonalButton(this, "查看全部 / 复制") { showActions() },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).also { it.topMargin = dp(12f) })
+
         card.addView(Ui.divider(this), dividerParams())
+        card.addView(Ui.sectionTitle(this, "界面快照"))
+        card.addView(Ui.caption(this,
+            "更深一层的排查：某个应用没跳过时打开下面的开关，复现一次广告，再回来看整棵界面树。").apply {
+            setPadding(0, dp(6f), 0, 0)
+            setLineSpacing(dp(2f).toFloat(), 1f)
+        })
         card.addView(switchItem(
             "记录界面快照",
-            "仅存本机，最多 5 条，不含个人内容",
+            "仅存本机，最多 12 条，不含个人内容",
             AppPrefs.diagnosticsEnabled
         ) { AppPrefs.diagnosticsEnabled = it })
 
@@ -500,6 +527,109 @@ class MainActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).also { it.topMargin = dp(12f) })
         return card
+    }
+
+    // ---------- 最近动作 ----------
+
+    /** 最近 5 条直接摊在卡片里，不用点开对话框 */
+    private fun refreshRecentActions() {
+        val box = recentBox ?: return
+        box.removeAllViews()
+        val acts = try { StatsStore.actionSnapshot() } catch (_: Throwable) { emptyList<ActionEntry>() }
+        if (acts.isEmpty()) {
+            box.addView(Ui.caption(this, "还没有动作记录").apply {
+                setPadding(0, dp(10f), 0, 0)
+            })
+            return
+        }
+        val pm = packageManager
+        for (a in acts.take(5)) {
+            val line = formatActionTime(a.at) + "   " + appLabel(pm, a.pkg) + "   " +
+                ruleName(a.rule) + " " + actionDetail(a) + " · " + actionResult(a.result)
+            box.addView(Ui.text(this, line, 12f, Ui.TEXT_2).apply {
+                setPadding(0, dp(7f), 0, 0)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            })
+        }
+    }
+
+    private fun showActions() {
+        val acts = try { StatsStore.actionSnapshot() } catch (_: Throwable) { emptyList<ActionEntry>() }
+        if (acts.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("最近动作")
+                .setMessage("还没有动作记录。\n\n清屏跳过广告、关闭广告页或拦截误触跳转时，会在这里留下一条记录。")
+                .setPositiveButton("知道了", null)
+                .show()
+            return
+        }
+        val pm = packageManager
+        val text = buildString {
+            append("清屏最近动作（" + acts.size + " 条）\n")
+            for (a in acts) {
+                append(formatActionTime(a.at)).append("  ")
+                    .append(appLabel(pm, a.pkg)).append("  ")
+                    .append(ruleName(a.rule)).append(' ')
+                    .append(actionDetail(a)).append(' ')
+                    .append(actionResult(a.result)).append('\n')
+            }
+        }
+        AlertDialog.Builder(this)
+            .setTitle("最近动作")
+            .setMessage(if (text.length > 8000) text.substring(0, 8000) + "\n…（已截断）" else text)
+            .setPositiveButton("复制") { _, _ ->
+                (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText("QingPing actions", text))
+                Toast.makeText(this, "已复制到剪贴板", Toast.LENGTH_SHORT).show()
+            }
+            .setNeutralButton("清空记录") { _, _ ->
+                StatsStore.clearActions()
+                refreshRecentActions()
+                Toast.makeText(this, "已清空动作记录", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
+    private fun actionDetail(a: ActionEntry): String = when (a.rule) {
+        "skip" -> "「" + a.detail + "」"
+        "close" -> a.detail.substringAfterLast('.')
+        "jump" -> "来自 " + a.detail
+        else -> a.detail
+    }
+
+    private fun actionResult(r: String): String = when (r) {
+        "click" -> "已点击"
+        "success" -> "已生效"
+        "giveup" -> "无效果"
+        "close" -> "已关闭"
+        "jump" -> "已返回"
+        else -> r
+    }
+
+    /** 动作时间：今天只给时分秒，跨天补日期 */
+    private fun formatActionTime(at: Long): String {
+        if (at <= 0L) return "--:--"
+        val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.CHINA)
+        val day = dayFmt.format(Date(at))
+        return if (day == dayFmt.format(Date())) {
+            SimpleDateFormat("HH:mm:ss", Locale.CHINA).format(Date(at))
+        } else {
+            SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(at))
+        }
+    }
+
+    /** 统计行用的相对时间 */
+    private fun ago(at: Long): String {
+        if (at <= 0L) return ""
+        val diff = System.currentTimeMillis() - at
+        return when {
+            diff < 60_000L -> "刚刚"
+            diff < 3_600_000L -> (diff / 60_000L).toString() + " 分钟前"
+            diff < 86_400_000L -> (diff / 3_600_000L).toString() + " 小时前"
+            else -> SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(at))
+        }
     }
 
     // ================= 说明 =================
@@ -676,6 +806,9 @@ class MainActivity : Activity() {
 
         // 从名单页返回：按钮上的计数要跟着变（规则卡只建一次，不重建）
         exemptBtn?.text = exemptLabel()
+
+        // 最近动作是"这一下是谁干的"的直接证据，每次回前台都刷新
+        refreshRecentActions()
 
         val rows = StatsStore.snapshot()
         val sig = rows.joinToString("|") { it.pkg + ":" + it.total + ":" + it.rules }

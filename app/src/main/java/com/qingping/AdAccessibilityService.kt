@@ -317,6 +317,7 @@ class AdAccessibilityService : AccessibilityService() {
             ) {
                 performGlobalAction(GLOBAL_ACTION_BACK)
                 StatsStore.record(pkg, "jump", from)
+                StatsStore.recordAction(pkg, "jump", from, "jump")
                 Log.i(TAG, "auto-back escape jump: " + pkg + " (from=" + from + ")")
                 return
             }
@@ -332,6 +333,7 @@ class AdAccessibilityService : AccessibilityService() {
             ) {
                 if (!clickCloseButton()) performGlobalAction(GLOBAL_ACTION_BACK)
                 StatsStore.record(pkg, "close", from)
+                StatsStore.recordAction(pkg, "close", cls ?: "-", "close")
                 Log.i(TAG, "closed ad activity: " + cls)
                 return
             }
@@ -376,6 +378,7 @@ class AdAccessibilityService : AccessibilityService() {
             ) {
                 if (!clickCloseButton()) performGlobalAction(GLOBAL_ACTION_BACK)
                 StatsStore.record(pkg, "close", pkg)
+                StatsStore.recordAction(pkg, "close", cls ?: "-", "close")
                 Log.i(TAG, "closed ad activity in-package: " + cls)
                 endSession("ad-activity")
                 return
@@ -851,6 +854,14 @@ class AdAccessibilityService : AccessibilityService() {
             if (!safeTap(node)) return
         }
 
+        // 动作日志：先记一条"发起点击"，verify 时再记结果。
+        // 同一控件两次尝试就是两条——重试本身也是需要能看见的信息。
+        StatsStore.recordAction(
+            s.pkg, "skip",
+            if (label.isNotEmpty()) label.take(24) else "id:" + (node.viewIdResourceName ?: "-"),
+            "click"
+        )
+
         // 把 id 也打出来：很多开屏按钮只有图标没有文字，text 是空的，
         // 只打 text 会让人以为"什么都没匹配到"，实际是靠 skip 型 id 命中的。
         Log.i(TAG, "skip: click attempt " + (tried + 1) + " on " + s.pkg +
@@ -873,6 +884,7 @@ class AdAccessibilityService : AccessibilityService() {
             s.done = true
             cooldowns["ok:skip:" + s.pkg] = System.currentTimeMillis()
             StatsStore.record(s.pkg, "skip")
+            StatsStore.recordAction(s.pkg, "skip", label.take(24), "success")
             Log.i(TAG, "skip succeeded: " + s.pkg + " text=" + label + " how=" + (if (firstRound) "accessibility" else "gesture"))
             // 不立刻销毁会话：有些开屏广告是一段接一段放的（第一段跳过之后
             // 隔一两秒又来一个），立刻 endSession 会让第二段完全没有机会。
@@ -890,6 +902,7 @@ class AdAccessibilityService : AccessibilityService() {
             scheduleRescan(s, 120L, true)
         } else {
             Log.i(TAG, "skip: give up on this widget " + s.pkg + " text=" + label)
+            StatsStore.recordAction(s.pkg, "skip", label.take(24), "giveup")
             if (AppPrefs.diagnosticsEnabled) {
                 StatsStore.recordDiag(s.pkg, "click-no-effect", dumpTree())
             }
