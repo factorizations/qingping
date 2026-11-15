@@ -280,6 +280,21 @@ class AdAccessibilityService : AccessibilityService() {
         //    这里必须是精确名单，不能用 com.android. 前缀——那样会把 Chrome 也算进来。
         if (isTransientWindow(pkg) || isSystemClass(cls)) return
 
+        // 3.5) 免拦截名单：这个应用里清屏彻底闭嘴。
+        //
+        // 必须排在"包名变了 → 开会话"之前。用户反馈的典型场景就是 QQ 转发图片：
+        // 转发页本身就是"标题 + 右上角 ×"的形态，和无文字开屏广告在无障碍树里
+        // 几乎没有区别，一旦被当成开屏页扫描，点中的那个 × 就把转发面板关掉了。
+        // 这类界面没有可靠的形态特征可以区分，所以用一个用户可编辑的硬名单兜住，
+        // 代价是这些应用的开屏广告不再自动跳过——用户自己权衡，默认不豁免任何应用。
+        //
+        // 顺手清掉可能残存的会话：用户可能是会话进行中才把应用加进名单的。
+        if (AppPrefs.isExempt(pkg)) {
+            lastForegroundPkg = pkg
+            if (session?.pkg == pkg) endSession("exempt")
+            return
+        }
+
         // 4) 包名变了 = 新的一次前台切换
         if (pkg != lastForegroundPkg) {
             val from = lastForegroundPkg
@@ -296,7 +311,7 @@ class AdAccessibilityService : AccessibilityService() {
             // 而用户自己从桌面点开淘宝、京东时源 App 没有会话，不会被返回——
             // 少了这道闸，开了自动返回就等于废掉这些 App。
             if (AppPrefs.autoBackEnabled && RuleEngine.isJumpTarget(pkg) &&
-                fromSession != null && !fromSession.done &&
+                fromSession != null && !fromSession.done && !AppPrefs.isExempt(from) &&
                 now - fromSession.startedAt < RuleEngine.SPLASH_WINDOW_MS &&
                 shouldFire("jump:" + pkg, now, JUMP_COOLDOWN_MS)
             ) {
@@ -381,6 +396,9 @@ class AdAccessibilityService : AccessibilityService() {
 
     private fun startSession(pkg: String, warm: Boolean, cls: String? = null) {
         if (!AppPrefs.splashSkipEnabled) return
+        // 免拦截应用永不开会话。handleWindowState 已经挡了一层，这里再兜一层：
+        // "这个应用到底会不会被碰"只有一个答案，越少分支越好推理。
+        if (AppPrefs.isExempt(pkg)) return
         val s = Session(pkg, warm)
         // 目标 Activity 本身就是广告 SDK 的全屏页：这是最强的广告信号，
         // 不需要等遍历到跳过按钮才承认，直接按"有迹象"跑满频率。
@@ -476,6 +494,8 @@ class AdAccessibilityService : AccessibilityService() {
 
     private fun scanNow(s: Session, force: Boolean = false) {
         if (session !== s) return
+        // 用户在会话进行中才把这个应用加进免拦截名单：立刻停手。
+        if (AppPrefs.isExempt(s.pkg)) return
         // 用户正停在清屏自己的界面上时不必扫描，少一次就少一次主线程/CPU 争用。
         if (paused) return
         if (s.done) {
@@ -572,6 +592,8 @@ class AdAccessibilityService : AccessibilityService() {
                 // 于是"广告明明在屏幕上、就是扫不到"。现在除了明确属于
                 // 桌面/输入法/系统 UI 的窗口，其余都扫一遍。
                 if (!w.isActive && isWindowNotWorthScanning(wr.packageName?.toString())) continue
+                // 免拦截应用自己的窗口也不碰：转发面板、分享弹层、图片预览都是它的窗口
+                if (AppPrefs.isExempt(wr.packageName?.toString() ?: "")) continue
                 findSkipNode(wr, s, s.budget)?.let { return it }
             } catch (_: Throwable) {
                 // 窗口可能随时销毁，忽略

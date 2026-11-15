@@ -72,6 +72,9 @@ class MainActivity : Activity() {
     /** 电池优化豁免状态（"运行保障"卡里那行） */
     private var batteryState: TextView? = null
     private var batterySub: TextView? = null
+
+    /** 「管理免拦截应用」按钮：返回本页时要按名单大小更新计数 */
+    private var exemptBtn: TextView? = null
     private var iconPumpPending = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -417,12 +420,38 @@ class MainActivity : Activity() {
             AppPrefs.blindTapEnabled
         ) { AppPrefs.blindTapEnabled = it })
 
+        card.addView(Ui.divider(this), dividerParams())
+        card.addView(Ui.text(this, "应用名单", 14f, Ui.TEXT, bold = true).apply {
+            setPadding(0, dp(14f), 0, 0)
+        })
+        card.addView(Ui.caption(this,
+            "免拦截 = 这个应用里清屏完全不动手，连界面都不扫描。适合界面本身带右上角关闭角标、容易被当成开屏广告的对象（例如 QQ 转发图片被它关掉转发面板）。").apply {
+            setPadding(0, dp(4f), 0, 0)
+            setLineSpacing(dp(2f).toFloat(), 1f)
+        })
+
         card.addView(Ui.tonalButton(this, "管理跳转返回名单") {
-            startActivity(Intent(this, AppPickerActivity::class.java))
+            startActivity(Intent(this, AppPickerActivity::class.java)
+                .putExtra(AppPickerActivity.EXTRA_MODE, AppPickerActivity.MODE_JUMP))
         }, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).also { it.topMargin = dp(12f) })
+
+        // 两个名单共用同一个编辑页，按钮上带计数，用户不用点进去才知道豁免了谁
+        val exempt = Ui.tonalButton(this, exemptLabel()) {
+            startActivity(Intent(this, AppPickerActivity::class.java)
+                .putExtra(AppPickerActivity.EXTRA_MODE, AppPickerActivity.MODE_EXEMPT))
+        }
+        exemptBtn = exempt
+        card.addView(exempt, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).also { it.topMargin = dp(8f) })
         return card
+    }
+
+    private fun exemptLabel(): String {
+        val n = AppPrefs.exemptPkgs.size
+        return if (n == 0) "管理免拦截应用" else "管理免拦截应用（" + n + "）"
     }
 
     private fun dividerParams() = LinearLayout.LayoutParams(
@@ -644,6 +673,9 @@ class MainActivity : Activity() {
         } else {
             "点此允许后台运行，降低被清理后失效的概率"
         }
+
+        // 从名单页返回：按钮上的计数要跟着变（规则卡只建一次，不重建）
+        exemptBtn?.text = exemptLabel()
 
         val rows = StatsStore.snapshot()
         val sig = rows.joinToString("|") { it.pkg + ":" + it.total + ":" + it.rules }

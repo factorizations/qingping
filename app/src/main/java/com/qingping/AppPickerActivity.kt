@@ -20,14 +20,23 @@ import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * 跳转自动返回名单编辑。
+ * 应用名单编辑（两种模式共用这一个页面）。
  *
- * 列出可启动的已安装应用，勾选即写入名单（即时保存，没有"确定"按钮）。
- * 应用可能有上百个，所以顶部给出本地搜索，图标分批加载，避免一次性解包
- * 两百多个图标把主线程卡住。视觉复用 Ui 的语义色与 ToggleView，
- * 与主界面同一套语言（深浅主题跟随系统）。
+ * - [MODE_JUMP]：跳转自动返回名单，默认是各应用商店/电商。
+ * - [MODE_EXEMPT]：免拦截名单，默认空，名单里的应用清屏完全不做自动操作。
+ *
+ * 两个名单的行数、搜索、图标加载、交互完全一样，只在标题、说明、默认值与
+ * "恢复默认"的语义上不同，所以不复制第二个 Activity，用一个 intent extra 区分。
+ * 勾选即写入（没有"确定"按钮）。
  */
 class AppPickerActivity : Activity() {
+
+    companion object {
+        /** 名单类型：跳转自动返回 / 免拦截 */
+        const val EXTRA_MODE = "picker_mode"
+        const val MODE_JUMP = "jump"
+        const val MODE_EXEMPT = "exempt"
+    }
 
     private val ui = Handler(Looper.getMainLooper())
     private val entries = ArrayList<Entry>()
@@ -38,6 +47,9 @@ class AppPickerActivity : Activity() {
     private lateinit var emptyTv: TextView
     private var query = ""
 
+    /** true = 免拦截名单，false = 跳转返回名单 */
+    private var exemptMode = false
+
     /** 一行列表项：view 用于过滤时切 visibility，hay 是 label+pkg 的小写串 */
     private class Entry(val view: View, val pkg: String, val hay: String)
 
@@ -46,6 +58,7 @@ class AppPickerActivity : Activity() {
         AppPrefs.init(this)
         Ui.init(this)
         Ui.applySystemBars(this)
+        exemptMode = intent?.getStringExtra(EXTRA_MODE) == MODE_EXEMPT
 
         val pm = packageManager
         val apps = loadApps(pm)
@@ -85,22 +98,35 @@ class AppPickerActivity : Activity() {
     private fun appLabel(pm: PackageManager, app: ApplicationInfo): String =
         try { pm.getApplicationLabel(app).toString() } catch (_: Throwable) { app.packageName }
 
+    /** 当前页面在编辑哪个名单 */
+    private fun members(): MutableSet<String> =
+        HashSet(if (exemptMode) AppPrefs.exemptPkgs else AppPrefs.autoBackPkgs)
+
+    private fun saveMembers(set: MutableSet<String>) {
+        if (exemptMode) AppPrefs.exemptPkgs = set else AppPrefs.autoBackPkgs = set
+    }
+
     private fun setMember(pkg: String, on: Boolean) {
-        val set = AppPrefs.autoBackPkgs
+        val set = members()
         if (on) set.add(pkg) else set.remove(pkg)
-        AppPrefs.autoBackPkgs = set
+        saveMembers(set)
         updateCount()
     }
 
     private fun updateCount() {
-        val n = AppPrefs.autoBackPkgs.size
-        countTv.text = if (n == 0) "尚未选择应用" else "已选 " + n + " 个应用"
+        val n = if (exemptMode) AppPrefs.exemptPkgs.size else AppPrefs.autoBackPkgs.size
+        countTv.text = when {
+            n == 0 -> "尚未选择应用"
+            exemptMode -> "已豁免 " + n + " 个应用"
+            else -> "已选 " + n + " 个应用"
+        }
         countTv.setTextColor(if (n == 0) Ui.TEXT_3 else Ui.BRAND_DEEP)
     }
 
     private fun resetToDefault() {
-        val def = RuleEngine.DEFAULT_JUMP_PKGS
-        AppPrefs.autoBackPkgs = HashSet(def)
+        // 免拦截没有"默认名单"——默认谁都不豁免，所以这里的语义是清空。
+        val def: Set<String> = if (exemptMode) emptySet() else RuleEngine.DEFAULT_JUMP_PKGS
+        saveMembers(HashSet(def))
         for ((pkg, tg) in toggles) tg.isOn = pkg in def
         updateCount()
     }
@@ -123,10 +149,12 @@ class AppPickerActivity : Activity() {
             isClickable = true
             setOnClickListener { finish() }
         })
-        titleRow.addView(Ui.text(this, "跳转自动返回", 21f, Ui.TEXT, true))
+        titleRow.addView(Ui.text(this, if (exemptMode) "免拦截应用" else "跳转自动返回", 21f, Ui.TEXT, true))
         box.addView(titleRow)
 
-        box.addView(Ui.text(this,
+        box.addView(Ui.text(this, if (exemptMode)
+            "勾选的应用里，清屏完全不做任何自动操作：不识别开屏跳过、不关广告 SDK 全屏页、不做图片盲点、也不按返回键，连界面都不会扫描。适合聊天、相册这类界面本身就带关闭角标、和开屏广告长得一样的应用，例如 QQ 转发图片。代价是这些应用自己的开屏广告也不再跳过。"
+        else
             "勾选的应用在被广告误触拉起时，清屏会自动按一次返回键退回。默认名单是各家应用商店（跳转广告最常见的落地页）；常用应用请谨慎添加，避免把正常跳转也退掉。",
             13f, Ui.TEXT_2).apply {
             setPadding(0, Ui.dp(this@AppPickerActivity, 10f), 0, 0)
@@ -164,7 +192,7 @@ class AppPickerActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         }
         meta.addView(countTv)
-        meta.addView(Ui.textButton(this, "恢复默认", Ui.BRAND_DEEP) { resetToDefault() })
+        meta.addView(Ui.textButton(this, if (exemptMode) "清空" else "恢复默认", Ui.BRAND_DEEP) { resetToDefault() })
         box.addView(meta)
 
         return box
@@ -272,7 +300,7 @@ class AppPickerActivity : Activity() {
         })
         row.addView(col)
 
-        val tg = ToggleView(this, pkg in AppPrefs.autoBackPkgs, { on -> setMember(pkg, on) })
+        val tg = ToggleView(this, pkg in members(), { on -> setMember(pkg, on) })
         row.addView(tg, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ))

@@ -9,6 +9,7 @@ object AppPrefs {
     private const val KEY_CLOSE = "ad_activity_enabled"
     private const val KEY_JUMP = "auto_back_enabled"
     private const val KEY_PKGS = "auto_back_pkgs"
+    private const val KEY_EXEMPT = "exempt_pkgs"
     private const val KEY_EVER = "service_ever_enabled"
     private const val KEY_DIAG = "diagnostics_enabled"
     private const val KEY_BLIND = "blind_tap_enabled"
@@ -17,6 +18,7 @@ object AppPrefs {
 
     private lateinit var sp: SharedPreferences
     private var cachedPkgs: MutableSet<String>? = null
+    private var cachedExempt: MutableSet<String>? = null
 
     fun init(context: Context) {
         if (::sp.isInitialized) return
@@ -52,6 +54,35 @@ object AppPrefs {
             cachedPkgs = HashSet(v)
             sp.edit().putStringSet(KEY_PKGS, HashSet(v)).apply()
         }
+
+    /**
+     * 免拦截应用（黑名单，默认空）。
+     *
+     * 名单里的应用，清屏**完全不做任何自动操作**：不识别开屏跳过、不关广告 SDK
+     * 全屏页、不做图片盲点、不按返回键。会话根本不会为它开启，所以连扫描都不会发生。
+     *
+     * 为什么需要它：判定再保守也只有概率，而某些界面（QQ 转发图片、微信发送、
+     * 相册选图）天生带「右上角小 ×」「关闭」这类角标，和开屏广告的关闭按钮
+     * 在无障碍树里长得一模一样。与其继续给规则加条件，不如给用户一个
+     * 「这些应用你永远别碰」的硬开关——宁可漏拦一个开屏，也不能打断用户在
+     * 做的事。
+     */
+    var exemptPkgs: MutableSet<String>
+        get() {
+            var v = cachedExempt
+            if (v == null) {
+                v = HashSet(sp.getStringSet(KEY_EXEMPT, emptySet()) ?: emptySet())
+                cachedExempt = v
+            }
+            return v
+        }
+        set(v) {
+            cachedExempt = HashSet(v)
+            sp.edit().putStringSet(KEY_EXEMPT, HashSet(v)).apply()
+        }
+
+    /** 这个包是否在免拦截名单里（服务的热路径会频繁调用，走内存缓存） */
+    fun isExempt(pkg: String): Boolean = pkg.isNotEmpty() && exemptPkgs.contains(pkg)
 
     /** 诊断模式：记录界面控件快照，便于排查"为什么没跳过"（默认关） */
     var diagnosticsEnabled: Boolean
