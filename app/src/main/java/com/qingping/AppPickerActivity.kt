@@ -18,6 +18,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 /**
  * 应用名单编辑（两种模式共用这一个页面）。
@@ -36,6 +37,16 @@ class AppPickerActivity : Activity() {
         const val EXTRA_MODE = "picker_mode"
         const val MODE_JUMP = "jump"
         const val MODE_EXEMPT = "exempt"
+
+        /**
+         * 小米 / 澎湃 OS 的「应用列表」运行时权限（MIUI 13+ 起）。
+         * 适配说明：https://dev.mi.com/xiaomihyperos/documentation/detail?pId=1619
+         */
+        private const val PERM_INSTALLED_APPS = "com.android.permission.GET_INSTALLED_APPS"
+        private const val REQ_INSTALLED_APPS = 1001
+
+        /** 包名格式：至少两段、字母开头，够挡住把应用名当包名敲进来的情况 */
+        private val PKG_RE = Regex("^[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)+$")
     }
 
     private val ui = Handler(Looper.getMainLooper())
@@ -45,10 +56,15 @@ class AppPickerActivity : Activity() {
 
     private lateinit var countTv: TextView
     private lateinit var emptyTv: TextView
+    private lateinit var manualTv: TextView
+    private lateinit var manualInput: EditText
     private var query = ""
 
     /** true = 免拦截名单，false = 跳转返回名单 */
     private var exemptMode = false
+
+    /** 系统列表里实际读到的包名：用来区分"列表里的"和"手动敲进去的" */
+    private val knownPkgs = HashSet<String>()
 
     /** 一行列表项：view 用于过滤时切 visibility，hay 是 label+pkg 的小写串 */
     private class Entry(val view: View, val pkg: String, val hay: String)
@@ -62,6 +78,7 @@ class AppPickerActivity : Activity() {
 
         val pm = packageManager
         val apps = loadApps(pm)
+        knownPkgs.addAll(apps.map { it.packageName })
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -76,6 +93,7 @@ class AppPickerActivity : Activity() {
         setContentView(root)
         updateCount()
         startIconLoading()
+        maybeRequestInstalledAppsPermission(apps.isEmpty())
     }
 
     override fun onDestroy() {
@@ -97,6 +115,101 @@ class AppPickerActivity : Activity() {
 
     private fun appLabel(pm: PackageManager, app: ApplicationInfo): String =
         try { pm.getApplicationLabel(app).toString() } catch (_: Throwable) { app.packageName }
+
+    // ---------- 「应用列表」权限（小米 / 澎湃 OS） ----------
+
+    /**
+     * 本机是不是 MIUI / 澎湃 OS 这类把「应用列表」做成运行时权限的系统。
+     *
+     * 判据照抄小米官方适配说明：只有 com.lbe.security.miui 定义了这个权限，
+     * 才说明系统支持动态申请；其它 ROM 上会抛 NameNotFoundException，直接跳过申请。
+     */
+    private fun miuiSupportsInstalledApps(): Boolean = try {
+        val info = packageManager.getPermissionInfo(PERM_INSTALLED_APPS, 0)
+        info != null && info.packageName == "com.lbe.security.miui"
+    } catch (_: PackageManager.NameNotFoundException) {
+        false
+    }
+
+    private fun hasInstalledAppsPermission(): Boolean =
+        checkSelfPermission(PERM_INSTALLED_APPS) == PackageManager.PERMISSION_GRANTED
+
+    /**
+     * 列表读不到时才申请，而不是一进来就弹。
+     *
+     * 为什么需要：小米从 MIUI 13 起把「应用列表」默认设为拒绝，没有授权时
+     * getInstalledApplications 只返回清屏自己和系统应用，勾选页会显示「没有可添加的应用」。
+     * 声明了权限还不够，必须走 requestPermissions，系统才会弹那个授权对话框。
+     *
+     * 放在 decorView.post 里：onCreate 阶段窗口还没 attach，直接申请虽然也能排上队，
+     * 但先把首帧画出来再弹，用户不会看着一屏空白等对话框。
+     */
+    private fun maybeRequestInstalledAppsPermission(listEmpty: Boolean) {
+        if (!listEmpty) return
+        if (hasInstalledAppsPermission()) return
+        if (!miuiSupportsInstalledApps()) return
+        // 只自动申请一次：拒绝之后系统不再弹框，再申请也只会换来一条失败回调
+        if (AppPrefs.installedAppsAsked) return
+        window.decorView.post {
+            AppPrefs.installedAppsAsked = true
+            try {
+                requestPermissions(arrayOf(PERM_INSTALLED_APPS), REQ_INSTALLED_APPS)
+            } catch (_: Throwable) {
+                // 系统不允许动态申请时静默失败，页面里还有手动输入
+            }
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQ_INSTALLED_APPS) return
+        val ok = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (ok) {
+            Toast.makeText(this, "已允许读取应用列表，正在刷新", Toast.LENGTH_SHORT).show()
+            // 重建页面：loadApps 会重新跑一遍，列表、图标、计数一起回来
+            recreate()
+        } else {
+            Toast.makeText(this, "未授权，可以手动输入包名添加", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // ---------- 手动添加包名 ----------
+
+    /** 手动输入包名添加：系统列表读不到（权限被拒）时的兜底 */
+    private fun addManual() {
+        val pkg = manualInput.text?.toString()?.trim()?.lowercase() ?: return
+        if (pkg.isEmpty()) return
+        if (!PKG_RE.matches(pkg)) {
+            Toast.makeText(this, "包名格式不对，例如 com.tencent.mobileqq", Toast.LENGTH_SHORT).show()
+            return
+        }
+        setMember(pkg, true)
+        manualInput.setText("")
+        Toast.makeText(this, (if (exemptMode) "已加入免拦截名单：" else "已加入跳转返回名单：") + pkg,
+            Toast.LENGTH_SHORT).show()
+    }
+
+    /**
+     * 把"名单里有、但系统列表里没读到"的包名单独列出来。
+     *
+     * 不列的话，手动加完只是顶部计数 +1，用户在列表里找不到它，会以为没加成功。
+     */
+    private fun updateManualList() {
+        if (!this::manualTv.isInitialized) return
+        val all = if (exemptMode) AppPrefs.exemptPkgs else AppPrefs.autoBackPkgs
+        val manual = all.filter { it !in knownPkgs }.sorted()
+        if (manual.isEmpty()) {
+            manualTv.visibility = View.GONE
+            return
+        }
+        manualTv.visibility = View.VISIBLE
+        manualTv.text = "不在列表里的包名：" + manual.take(8).joinToString("、") +
+            (if (manual.size > 8) " 等 " + manual.size + " 个" else "")
+    }
 
     /** 当前页面在编辑哪个名单 */
     private fun members(): MutableSet<String> =
@@ -121,6 +234,7 @@ class AppPickerActivity : Activity() {
             else -> "已选 " + n + " 个应用"
         }
         countTv.setTextColor(if (n == 0) Ui.TEXT_3 else Ui.BRAND_DEEP)
+        updateManualList()
     }
 
     private fun resetToDefault() {
@@ -195,6 +309,33 @@ class AppPickerActivity : Activity() {
         meta.addView(Ui.textButton(this, if (exemptMode) "清空" else "恢复默认", Ui.BRAND_DEEP) { resetToDefault() })
         box.addView(meta)
 
+        // 手动添加：系统「应用列表」权限被拒时，列表是空的，这条路要能走通
+        val manualRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, Ui.dp(this@AppPickerActivity, 12f), 0, 0)
+        }
+        manualInput = EditText(this).apply {
+            hint = "手动输入包名，如 com.tencent.mobileqq"
+            textSize = 13f
+            isSingleLine = true
+            setTextColor(Ui.TEXT)
+            setHintTextColor(Ui.TEXT_3)
+            background = Ui.round(this@AppPickerActivity, Ui.CARD_SOFT, 14f)
+            setPadding(Ui.dp(this@AppPickerActivity, 14f), Ui.dp(this@AppPickerActivity, 10f),
+                Ui.dp(this@AppPickerActivity, 14f), Ui.dp(this@AppPickerActivity, 10f))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        manualRow.addView(manualInput)
+        manualRow.addView(Ui.textButton(this, "添加", Ui.BRAND_DEEP) { addManual() })
+        box.addView(manualRow)
+
+        manualTv = Ui.caption(this, "").apply {
+            visibility = View.GONE
+            setPadding(0, Ui.dp(this@AppPickerActivity, 8f), 0, 0)
+        }
+        box.addView(manualTv)
+
         return box
     }
 
@@ -217,10 +358,22 @@ class AppPickerActivity : Activity() {
             card.addView(buildRow(pm, app))
         }
         if (apps.isEmpty()) {
-            card.addView(Ui.caption(this, "没有可添加的应用").apply {
+            // 空列表基本只有一个原因：澎湃 OS / MIUI 的「应用列表」权限没给，
+            // 系统此时只返回清屏自己和系统应用。别只写"没有可添加的应用"，
+            // 要把原因和出路一起说清楚，否则用户只会以为是应用坏了。
+            val why = when {
+                miuiSupportsInstalledApps() && !hasInstalledAppsPermission() && !AppPrefs.installedAppsAsked ->
+                    "读不到已安装应用列表：澎湃 OS / MIUI 的「应用列表」权限还没允许，系统只会返回清屏自己和系统应用。马上会弹一次授权，允许后列表自动刷新；也可以用上面的输入框直接加包名。"
+                miuiSupportsInstalledApps() && !hasInstalledAppsPermission() ->
+                    "「应用列表」权限没有允许，系统只返回清屏自己和系统应用。可以到 系统设置 > 应用管理 > 清屏 > 权限 里允许「读取应用列表」，或者直接用上面的输入框加包名。"
+                else ->
+                    "读不到可启动的应用列表。可以用上面的输入框手动加包名，例如 com.tencent.mobileqq。"
+            }
+            card.addView(Ui.caption(this, why).apply {
                 gravity = Gravity.CENTER
-                setPadding(Ui.dp(this@AppPickerActivity, 14f), Ui.dp(this@AppPickerActivity, 26f),
-                    Ui.dp(this@AppPickerActivity, 14f), Ui.dp(this@AppPickerActivity, 26f))
+                setPadding(Ui.dp(this@AppPickerActivity, 18f), Ui.dp(this@AppPickerActivity, 26f),
+                    Ui.dp(this@AppPickerActivity, 18f), Ui.dp(this@AppPickerActivity, 26f))
+                setLineSpacing(Ui.dp(this@AppPickerActivity, 2f).toFloat(), 1f)
             })
         }
 

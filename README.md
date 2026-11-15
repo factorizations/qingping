@@ -29,7 +29,11 @@
 
 2. **通知权限（`POST_NOTIFICATIONS`，Android 13+ 的运行时权限）**：主界面首次打开时请求。它只用于发「清屏服务未在运行」的提醒；拒绝授权不影响拦截，只是收不到掉线通知。Android 12 及以下没有这个运行时权限（通知默认可用，用户仍可在系统设置里关闭）。
 
-3. **`QUERY_ALL_PACKAGES`（Android 11+）**：读取已安装应用的名称和图标，用于统计展示与跳转返回名单选择。数据只在本机使用。
+3. **`QUERY_ALL_PACKAGES`（Android 11+）+ `com.android.permission.GET_INSTALLED_APPS`（小米）**：读取已安装应用的名称和图标，用于统计展示与两个应用名单。数据只在本机使用。
+
+   小米 / 澎湃 OS 从 MIUI 13 起把「应用列表」当成**运行时权限**单独管控，默认拒绝，只允许看到「自己分发的应用」和「系统应用」——表现就是名单页一片空白、搜索包名也搜不出来（`getInstalledApplications()` 返回空列表）。适配方式见[小米官方说明](https://dev.mi.com/xiaomihyperos/documentation/detail?pId=1619)：清单里声明 `com.android.permission.GET_INSTALLED_APPS`，再用 `requestPermissions` 弹出系统授权框。清屏 0.9.9 起在名单页列表为空时自动申请这个权限，允许后列表自动刷新；其他 ROM 上没有这条权限，代码会跳过申请。
+
+   权限被拒绝时，名单页顶部提供**手动输入包名**的输入框（例如 `com.tencent.mobileqq`），不依赖应用列表也能把人加进名单，加到名单里的包名会单独列在输入框下方。
 
 4. **`RECEIVE_BOOT_COMPLETED`**：接收 `BOOT_COMPLETED` 与 `MY_PACKAGE_REPLACED` 广播，用于开机后的掉线检查与统计落盘；**不用于启动服务**。
 

@@ -8,6 +8,28 @@
     <!-- 引导用户把本应用加入电池优化白名单，避免澎湃 OS 省电策略冻结进程 -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!--
+        小米 / 澎湃 OS 的「应用列表」运行时权限（MIUI 13+）。
+        官方适配说明：https://dev.mi.com/xiaomihyperos/documentation/detail?pId=1619
+        各应用的「应用列表」默认是拒绝的，getInstalledApplications 只返回自己分发的应用，
+        名单页会读到空列表。这条权限声明 + requestPermissions 才会弹出系统的授权对话框；
+        非小米设备上这条声明无主，申请会被跳过（代码里先判断权限是否由 com.lbe.security.miui 定义）。
+    -->
+    <uses-permission android:name="com.android.permission.GET_INSTALLED_APPS" />
+
+    <!--
+        包可见性（Android 11+）：除了 QUERY_ALL_PACKAGES，再按"能启动的应用"声明一次意图查询。
+        小米/澎湃 OS 把「应用软件列表」当隐私权限，默认只允许看到自己分发的和系统应用，
+        名单页因此会读到空列表；这条 intent 声明是按 Android 标准机制放行可见性，
+        能放行多少取决于 ROM，放行不了的部分由名单页的手动输入兜底。
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:name=".QingPingApp"
         android:allowBackup="false"

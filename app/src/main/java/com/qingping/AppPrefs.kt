@@ -12,6 +12,7 @@ object AppPrefs {
     private const val KEY_EXEMPT = "exempt_pkgs"
     private const val KEY_EVER = "service_ever_enabled"
     private const val KEY_DIAG = "diagnostics_enabled"
+    private const val KEY_ASKED_APPS = "installed_apps_asked"
     private const val KEY_BLIND = "blind_tap_enabled"
     private const val KEY_BLIND_X = "blind_tap_x"
     private const val KEY_BLIND_Y = "blind_tap_y"
@@ -83,6 +84,17 @@ object AppPrefs {
 
     /** 这个包是否在免拦截名单里（服务的热路径会频繁调用，走内存缓存） */
     fun isExempt(pkg: String): Boolean = pkg.isNotEmpty() && exemptPkgs.contains(pkg)
+
+    /**
+     * 是否已经自动申请过小米的「应用列表」权限。
+     *
+     * 只申请一次：用户拒绝后系统不会再弹框，但每次 requestPermissions 都会立刻回调一次，
+     * 于是每进一次名单页就多一条"未授权"提示。记一笔，之后只在页面上写清楚
+     * 「去系统设置里允许，或用输入框手动加」，不再骚扰。
+     */
+    var installedAppsAsked: Boolean
+        get() = sp.getBoolean(KEY_ASKED_APPS, false)
+        set(v) = sp.edit().putBoolean(KEY_ASKED_APPS, v).apply()
 
     /** 诊断模式：记录界面控件快照，便于排查"为什么没跳过"（默认关） */
     var diagnosticsEnabled: Boolean
