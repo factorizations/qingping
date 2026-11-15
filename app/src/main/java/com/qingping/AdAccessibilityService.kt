@@ -574,7 +574,15 @@ class AdAccessibilityService : AccessibilityService() {
         var scannedActive = false
         val active = safeRoot()
         if (active != null) {
-            findSkipNode(active, s, s.budget)?.let { return it }
+            // 名单里的应用连活动窗口都不扫。
+            //
+            // 这里原来漏过一个口子：会话属于上一个应用（比如刚跳过 A 的开屏），
+            // 而"切到 B"的窗口事件还在主线程队列里没投递到扫描线程，
+            // 这段时间活动窗口可能已经是名单里的应用了。此时若照常扫它的界面，
+            // 名单在这几十毫秒里等于没生效。
+            if (!AppPrefs.isExempt(active.packageName?.toString() ?: "")) {
+                findSkipNode(active, s, s.budget)?.let { return it }
+            }
             scannedActive = true
         }
         // 绝大多数开屏广告就在活动窗口里，上面已经扫完了。只有会话显示
@@ -892,6 +900,8 @@ class AdAccessibilityService : AccessibilityService() {
 
     private fun clickCloseButton(): Boolean {
         val root = safeRoot() ?: return false
+        // 同 findSkipNodeInAnyWindow：活动窗口如果是名单里的应用，一个控件都不点
+        if (AppPrefs.isExempt(root.packageName?.toString() ?: "")) return false
         val stack = ArrayDeque<AccessibilityNodeInfo>()
         stack.add(root)
         var count = 0
