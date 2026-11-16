@@ -169,8 +169,11 @@ class MainActivity : Activity() {
                 HeroBackground(
                     Ui.CARD,
                     dp(Ui.Radius.HERO).toFloat(),
-                    0x3A2ED8BE,
-                    dp(320f).toFloat()
+                    // 0.9.17：实机截图发现整张卡被染成墨绿。光晕的意义是"角落有一点点光"，
+                    // 不是给卡上底色——alpha 从 23% 压到 8%，半径从 320dp 收到 220dp，
+                    // 只在左上角留一抹，其余恢复成干净的深灰。
+                    0x152ED8BE,
+                    dp(220f).toFloat()
                 )
             } else {
                 GradientDrawable().apply {

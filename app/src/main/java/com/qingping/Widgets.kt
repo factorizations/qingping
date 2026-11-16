@@ -196,8 +196,10 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
         val base = if (Ui.night) Ui.BRAND else Color.WHITE
         val tail = (base and 0x00FFFFFF) or 0x5A000000
 
-        // 底环
+        // 底环要先 setColor 再 setAlpha —— setColor 会把 alpha 一并覆盖成 0xFF，
+        // 顺序写反的话淡底环会变成实心环，整圈一样亮，看不出哪段弧在转（0.9.16 的 bug）。
         track.color = base
+        track.alpha = 32
         canvas.drawCircle(cx, cy, r, track)
 
         if (running) {
