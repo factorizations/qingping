@@ -113,14 +113,14 @@ class MainActivity : Activity() {
         // 顶部 Hero 先建好、先上屏，用户在窗口动画期间就能看到内容和数字；
         // 下面的卡片（几十个控件 + 若干跨进程查询）挪到首帧之后再加，
         // 冷启动因此不会出现"点了图标、白屏两秒"的观感。
-        root.addView(buildHero(), matchWrap(Ui.dp(this, Ui.Space.L)))
+        root.addView(buildHero(), matchWrap(Ui.dp(this, Ui.Space.M)))
         setContentView(scroll)
 
         scroll.post {
-            root.addView(buildTrendCard(), matchWrap(Ui.dp(this, Ui.Space.L)))
-            root.addView(buildAppCard(), matchWrap(Ui.dp(this, Ui.Space.L)))
-            root.addView(buildRuleCard(), matchWrap(Ui.dp(this, Ui.Space.L)))
-            root.addView(buildDiagCard(), matchWrap(Ui.dp(this, Ui.Space.L)))
+            root.addView(buildTrendCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+            root.addView(buildAppCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+            root.addView(buildRuleCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+            root.addView(buildDiagCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
             root.addView(buildAboutCard(), matchWrap(0))
             uiReady = true
             listSig = ""
@@ -160,37 +160,29 @@ class MainActivity : Activity() {
      *
      * 两套的排版完全一致，只是着色不同，所以维护成本不高。
      */
+    /**
+     * 顶部主卡（0.9.18：按 MIUI / HyperOS 系统应用的做法重做）。
+     *
+     * 之前这版用了渐变底 + 光晕 + 46sp 大数字，是"设计感"路线；
+     * 但系统应用的观感恰恰相反——**纯色卡、克制的字号、靠分组和留白说话**。
+     * 所以这次：
+     *
+     * - 去掉渐变和光晕，卡片就是一张干净的表面色；
+     * - 数字 46 → 34sp（系统应用的统计数字一般在 30~36 之间）；
+     * - 状态区和数字区之间补一条缩进分割线，这是 MIUI 统计卡的标准结构。
+     */
     private fun buildHero(): FrameLayout {
         val night = Ui.night
         val hero = FrameLayout(this).apply {
-            // 深色：纯色底 + 径向光晕，画在 background 里（不参与测量）
-            // 浅色：品牌渐变本身够好看，不再叠装饰，避免又撑出一块空白
-            background = if (night) {
-                HeroBackground(
-                    Ui.CARD,
-                    dp(Ui.Radius.HERO).toFloat(),
-                    // 0.9.17：实机截图发现整张卡被染成墨绿。光晕的意义是"角落有一点点光"，
-                    // 不是给卡上底色——alpha 从 23% 压到 8%，半径从 320dp 收到 220dp，
-                    // 只在左上角留一抹，其余恢复成干净的深灰。
-                    0x152ED8BE,
-                    dp(220f).toFloat()
-                )
-            } else {
-                GradientDrawable().apply {
-                    shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(Ui.Radius.HERO).toFloat()
-                    orientation = GradientDrawable.Orientation.TL_BR
-                    colors = intArrayOf(Ui.HERO_FROM, Ui.HERO_TO)
-                }
-            }
+            background = Ui.cardBg(this@MainActivity)
             clipToOutline = true
-            Ui.liftCard(this, this@MainActivity, 2f)
+            Ui.liftCard(this, this@MainActivity)
         }
 
-        val titleColor = if (night) Ui.TEXT else Color.WHITE
-        val subColor = if (night) Ui.TEXT_2 else 0xC4FFFFFF.toInt()
-        val numColor = if (night) Ui.BRAND else Color.WHITE
-        val labelColor = if (night) Ui.TEXT_3 else 0xA6FFFFFF.toInt()
+        val titleColor = Ui.TEXT
+        val subColor = Ui.TEXT_2
+        val numColor = if (night) Ui.BRAND else Ui.BRAND_DEEP
+        val labelColor = Ui.TEXT_3
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -236,13 +228,17 @@ class MainActivity : Activity() {
         statusRow.addView(sTexts)
         col.addView(statusRow)
 
-        // --- 数字行：靠间距分组，不用线 ---
+        // --- 数字行：上方一条缩进分割线，这是 MIUI 统计卡的标准结构 ---
+        col.addView(Ui.insetDivider(this, 0f), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(1f)
+        ).also { it.topMargin = dp(Ui.Space.M) })
+
         val nums = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(Ui.Space.L), 0, 0)
         }
-        numToday = Ui.bigNumber(this, "0", 46f, numColor)
-        numTotal = Ui.bigNumber(this, "0", 46f, numColor)
+        numToday = Ui.bigNumber(this, "0", 34f, numColor)
+        numTotal = Ui.bigNumber(this, "0", 34f, numColor)
         nums.addView(numColumn(numToday, "今日拦截", labelColor), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         nums.addView(numColumn(numTotal, "累计拦截", labelColor), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
             it.leftMargin = dp(Ui.Space.XL)
@@ -253,14 +249,6 @@ class MainActivity : Activity() {
         grantBtn = Ui.primaryButton(this, "前往无障碍设置", {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }).apply {
-            if (!night) {
-                background = StateListDrawable().apply {
-                    addState(intArrayOf(android.R.attr.state_pressed),
-                        Ui.round(this@MainActivity, 0xCCFFFFFF.toInt(), Ui.Radius.BUTTON))
-                    addState(intArrayOf(), Ui.round(this@MainActivity, Color.WHITE, Ui.Radius.BUTTON))
-                }
-                setTextColor(Ui.BRAND_DEEP)
-            }
             visibility = View.GONE
         }
         col.addView(grantBtn, LinearLayout.LayoutParams(
@@ -304,8 +292,10 @@ class MainActivity : Activity() {
     // ================= 按应用统计 =================
 
     private fun buildAppCard(): LinearLayout {
+        // 分组标题在卡外，与「拦截规则」「应用名单」保持一致
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(Ui.groupTitle(this, "按应用统计"))
         val card = Ui.card(this)
-        card.addView(Ui.sectionTitle(this, "按应用统计"))
 
         emptyBox = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -333,7 +323,8 @@ class MainActivity : Activity() {
         actions.addView(Ui.neutralButton(this, "清空记录", Ui.DANGER) { confirmClear() },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also { it.leftMargin = dp(Ui.Space.XS) })
         card.addView(actions)
-        return card
+        wrap.addView(card)
+        return wrap
     }
 
     private fun appRow(pm: PackageManager, s: AppStat, maxTotal: Int): LinearLayout {
@@ -426,8 +417,11 @@ class MainActivity : Activity() {
      * 一屏全是青绿色块的时候，用户反而找不到重点。
      */
     private fun buildRuleCard(): LinearLayout {
+        // 分组标题在卡外（MIUI 设置页的做法），所以这里返回的是「标题 + 卡片 + 标题 + 卡片」的容器
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(Ui.groupTitle(this, "拦截规则"))
+
         val card = Ui.card(this)
-        card.addView(Ui.sectionTitle(this, "拦截规则"))
 
         card.addView(switchItem(
             "开屏广告自动跳过",
@@ -453,18 +447,17 @@ class MainActivity : Activity() {
             AppPrefs.blindTapEnabled
         ) { AppPrefs.blindTapEnabled = it })
 
-        // ---- 应用名单分组 ----
-        card.addView(Ui.text(this, "应用名单", 13f, Ui.TEXT_2).apply {
-            typeface = Ui.medium()
-            letterSpacing = 0.02f
-            setPadding(0, dp(Ui.Space.XXL), 0, 0)
-        })
-        card.addView(Ui.caption(this,
-            "免拦截 = 这个应用里清屏完全不动手，连界面都不扫描。适合界面本身带右上角关闭角标、容易被当成开屏广告的对象（例如 QQ 转发图片）。").apply {
-            setPadding(0, dp(Ui.Space.S), 0, 0)
-        })
+        wrap.addView(card)
 
-        card.addView(Ui.neutralButton(this, "跳转返回名单", Ui.TEXT) {
+        // ---- 应用名单：独立一张卡 ----
+        wrap.addView(Ui.groupTitle(this, "应用名单").apply {
+            setPadding(dp(Ui.Space.S), dp(Ui.Space.XL), 0, dp(Ui.Space.S))
+        })
+        val card2 = Ui.card(this)
+        card2.addView(Ui.caption(this,
+            "免拦截 = 这个应用里清屏完全不动手，连界面都不扫描。适合界面本身带右上角关闭角标、容易被当成开屏广告的对象（例如 QQ 转发图片）。"))
+
+        card2.addView(Ui.neutralButton(this, "跳转返回名单", Ui.TEXT) {
             startActivity(Intent(this, AppPickerActivity::class.java)
                 .putExtra(AppPickerActivity.EXTRA_MODE, AppPickerActivity.MODE_JUMP))
         }, LinearLayout.LayoutParams(
@@ -477,10 +470,11 @@ class MainActivity : Activity() {
                 .putExtra(AppPickerActivity.EXTRA_MODE, AppPickerActivity.MODE_EXEMPT))
         }
         exemptBtn = exempt
-        card.addView(exempt, LinearLayout.LayoutParams(
+        card2.addView(exempt, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).also { it.topMargin = dp(Ui.Space.S) })
-        return card
+        wrap.addView(card2)
+        return wrap
     }
 
     private fun exemptLabel(): String {
@@ -516,11 +510,12 @@ class MainActivity : Activity() {
     // ================= 诊断 =================
 
     private fun buildDiagCard(): LinearLayout {
+        val wrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        wrap.addView(Ui.groupTitle(this, "最近动作"))
         val card = Ui.card(this)
-        card.addView(Ui.sectionTitle(this, "最近动作"))
         card.addView(Ui.caption(this,
             "清屏每次动手（跳过 / 关广告页 / 误触返回）都记一条，不用打开任何开关。被误拦、被莫名其妙点了一下时，先看这里。").apply {
-            setPadding(0, dp(6f), 0, 0)
+            setPadding(0, 0, 0, 0)
             setLineSpacing(dp(2f).toFloat(), 1f)
         })
         recentBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -551,7 +546,8 @@ class MainActivity : Activity() {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).also { it.topMargin = dp(Ui.Space.M) })
-        return card
+        wrap.addView(card)
+        return wrap
     }
 
     // ---------- 最近动作 ----------

@@ -11,8 +11,8 @@ android {
         applicationId = "com.qingping"
         minSdk = 26
         targetSdk = 35
-        versionCode = 25
-        versionName = "0.9.17"
+        versionCode = 26
+        versionName = "0.9.18"
     }
 
     // 固定签名：qingping.jks 随仓库分发，保证每次云构建 APK 签名一致，

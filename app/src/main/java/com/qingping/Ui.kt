@@ -129,8 +129,8 @@ object Ui {
     object Radius {
         const val INNER = 12f
         const val BUTTON = 14f
-        const val CARD = 24f
-        const val HERO = 30f
+        const val CARD = 20f
+        const val HERO = 20f
     }
 
     fun dp(ctx: Context, v: Float): Int = (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
@@ -301,6 +301,23 @@ object Ui {
             typeface = medium()
             includeFontPadding = false
             letterSpacing = 0.02f
+        }
+
+    /**
+     * 分组标题：放在卡片**外面**、左上角、灰色小字。
+     *
+     * 这是 MIUI / HyperOS 设置页的标准做法——分组标题不属于任何一张卡片，
+     * 它标记的是"下面这一组"。之前放在卡片里更像 iOS 的 grouped 列表；
+     * 移到卡外，"系统应用"的味道才出来。
+     */
+    fun groupTitle(ctx: Context, s: String): TextView =
+        TextView(ctx).apply {
+            text = s
+            textSize = 13f
+            setTextColor(TEXT_2)
+            typeface = medium()
+            includeFontPadding = false
+            setPadding(dp(ctx, Space.S), 0, 0, dp(ctx, Space.S))
         }
 
     /** 卡片副标题 / 说明 */
