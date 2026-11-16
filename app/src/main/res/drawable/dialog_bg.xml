@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    弹窗底：圆角 24dp + 四周 20dp 的留白。
+    留白不能去掉——系统的 Dialog 内容布局依赖 windowBackground 的 inset 来提供边距，
+    换成纯 shape 会让标题和正文贴到圆角边缘上。
+-->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="20dp"
+    android:insetRight="20dp"
+    android:insetTop="20dp"
+    android:insetBottom="20dp">
+    <shape android:shape="rectangle">
+        <solid android:color="#FFFFFF" />
+        <corners android:radius="24dp" />
+    </shape>
+</inset>

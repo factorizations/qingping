@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    深色主题（系统处于深色模式时自动生效）。
+
+    继承的是 `Theme.Material.NoActionBar`（深色版），而不是 Light 版——
+    这样 AlertDialog 的底色、标题色、正文色全都是深色的，和自绘界面同色系。
+
+    三处关键值：
+    - colorBackgroundFloating：AlertDialog 的 surface 色，对齐 Ui.CARD (#1C1C1E)；
+    - colorAccent：品牌青绿，弹窗按钮文字用它；
+    - windowLightStatusBar=false：深底上状态栏图标要变白。
+-->
+<resources>
+
+    <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#2ED8BE</item>
+        <item name="android:colorBackground">#1C1C1E</item>
+        <item name="android:colorBackgroundFloating">#1C1C1E</item>
+        <item name="android:windowBackground">#0A0A0B</item>
+        <item name="android:statusBarColor">#0A0A0B</item>
+        <item name="android:navigationBarColor">#0A0A0B</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+
+</resources>

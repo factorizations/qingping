@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 深色弹窗：底色 #1C1C1E，与 Ui.CARD 一致 -->
+    <style name="QpDialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/dialog_bg</item>
+        <item name="android:colorAccent">#2ED8BE</item>
+        <item name="android:colorBackground">#1C1C1E</item>
+    </style>
+</resources>

@@ -589,7 +589,7 @@ class MainActivity : Activity() {
     private fun showActions() {
         val acts = try { StatsStore.actionSnapshot() } catch (_: Throwable) { emptyList<ActionEntry>() }
         if (acts.isEmpty()) {
-            AlertDialog.Builder(this)
+            AlertDialog.Builder(this, R.style.QpDialog)
                 .setTitle("最近动作")
                 .setMessage("还没有动作记录。\n\n清屏跳过广告、关闭广告页或拦截误触跳转时，会在这里留下一条记录。")
                 .setPositiveButton("知道了", null)
@@ -607,7 +607,7 @@ class MainActivity : Activity() {
                     .append(actionResult(a.result)).append('\n')
             }
         }
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.QpDialog)
             .setTitle("最近动作")
             .setMessage(if (text.length > 8000) text.substring(0, 8000) + "\n…（已截断）" else text)
             .setPositiveButton("复制") { _, _ ->
@@ -961,7 +961,7 @@ class MainActivity : Activity() {
     // ================= 交互 =================
 
     private fun confirmClear() {
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.QpDialog)
             .setTitle("清空统计")
             .setMessage("将删除所有本地拦截记录，确定吗？")
             .setPositiveButton("清空") { _, _ ->
@@ -994,7 +994,7 @@ class MainActivity : Activity() {
     private fun showDiag() {
         val rows = StatsStore.diagSnapshot()
         if (rows.isEmpty()) {
-            AlertDialog.Builder(this)
+            AlertDialog.Builder(this, R.style.QpDialog)
                 .setTitle("界面快照")
                 .setMessage("还没有快照。\n\n先打开「记录界面快照」开关，然后打开那个没跳过广告的应用，等广告出现几秒，再回到这里查看。")
                 .setPositiveButton("知道了", null)
@@ -1010,7 +1010,7 @@ class MainActivity : Activity() {
                 append("\n")
             }
         }
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.QpDialog)
             .setTitle("最近界面快照")
             .setMessage(if (text.length > 8000) text.substring(0, 8000) + "\n…（已截断）" else text)
             .setPositiveButton("复制") { _, _ ->
@@ -1027,7 +1027,7 @@ class MainActivity : Activity() {
     }
 
     private fun showGuidance() {
-        AlertDialog.Builder(this)
+        AlertDialog.Builder(this, R.style.QpDialog)
             .setTitle("运行保障与限制")
             .setMessage(
                 "【为什么需要无障碍权限】\n" +

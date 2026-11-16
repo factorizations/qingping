@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    弹窗底（深色）：底色对齐 Ui.CARD (#1C1C1E)，圆角与卡片一致。
+-->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetLeft="20dp"
+    android:insetRight="20dp"
+    android:insetTop="20dp"
+    android:insetBottom="20dp">
+    <shape android:shape="rectangle">
+        <solid android:color="#1C1C1E" />
+        <corners android:radius="24dp" />
+    </shape>
+</inset>

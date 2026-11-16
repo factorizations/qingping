@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.9.16 (2026-11-16)
+
+修「弹窗画风完全不一样」——主界面是近黑的，所有弹窗却是纯白底黑字。
+
+### 根因
+
+`AndroidManifest.xml` 里 `android:theme` 写死成 `@android:style/Theme.Material.Light.NoActionBar`。
+自绘界面不受影响（颜色都是代码里给的），但 `AlertDialog` 这类系统控件用的是
+Activity 主题里的 `colorBackground` / `colorBackgroundFloating`，所以永远是浅色。
+深色模式下就是「黑界面弹白窗」，视觉断裂。
+
+### 修复
+
+- **拆成 `values/themes.xml` + `values-night/themes.xml`**：日间继承 `Theme.Material.Light.NoActionBar`，夜间继承 `Theme.Material.NoActionBar`（深色版）。系统切深浅色时弹窗自动跟随。
+- **弹窗背景统一到设计系统**：新增 `QpDialog` 样式（`values` / `values-night` 各一份），`windowBackground` 指向 `drawable/dialog_bg.xml`（日间白 / 夜间 `#1C1C1E`），圆角 24dp、四周 20dp 留白——留白不能省，系统 Dialog 的内容边距是靠这个 inset 撑的，换成纯 shape 会贴边。
+- **按钮文字用品牌色**：`colorAccent` 日间 `#0AA390`、夜间 `#2ED8BE`。
+- 主界面 6 处 `AlertDialog.Builder(this)` 全部改用 `AlertDialog.Builder(this, R.style.QpDialog)`。
+
+### 说明
+
+- 依然没能真机验证（adb 设备持续不在线）。
+- 版本号 0.9.16（versionCode 24）。
+
 ## 0.9.15 (2026-11-16)
 
 修 0.9.14 实机截图暴露的两个硬伤。

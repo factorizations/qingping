@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    浅色主题。
+
+    Activity 的界面是自己画的（Ui.BG 等），这个主题主要影响两处系统控件：
+    1. AlertDialog —— 「运行保障与限制」「界面快照」「最近动作」这些弹窗；
+    2. 权限对话框、Toast 之类的系统 UI。
+
+    0.9.16 之前 Manifest 里写死 `Theme.Material.Light.NoActionBar`，结果深色模式下
+    界面是近黑的、弹窗是纯白的，画风完全断裂。现在拆成 values / values-night 两套，
+    弹窗自动跟随系统深浅色。
+-->
+<resources>
+
+    <style name="AppTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <!-- 强调色：单选框、输入框下划线、弹窗按钮文字都用它 -->
+        <item name="android:colorAccent">#0AA390</item>
+        <!-- 弹窗底色（AlertDialog 的 surface） -->
+        <item name="android:colorBackground">#FFFFFF</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:windowBackground">#F4F5F6</item>
+        <item name="android:statusBarColor">#F4F5F6</item>
+        <item name="android:navigationBarColor">#F4F5F6</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+
+</resources>
