@@ -103,6 +103,25 @@ class RuleEngineTest {
         assertFalse(RuleEngine.isSplashCloseText(""))
     }
 
+    /**
+     * 0.9.13 回归：开屏的"关闭"通道不再接受英文 close 和单字母 x/X。
+     *
+     * 起因是实机动作日志里的一条：`19:56:03 微信 开屏「close」· 已点击`。
+     * 微信没有开屏广告，清屏却点了它界面上一个文案为 close 的控件。
+     * 这三个 token 在正常应用里到处都是（WebView、小程序、输入框清除键），
+     * 而它们对开屏场景的边际价值极低，所以从 SPLASH_CLOSE_TEXT 里移除。
+     */
+    @Test
+    fun splashCloseRejectsAmbiguousEnglishTokens() {
+        assertFalse(RuleEngine.isSplashCloseText("close"))
+        assertFalse(RuleEngine.isSplashCloseText("Close"))
+        assertFalse(RuleEngine.isSplashCloseText("x"))
+        assertFalse(RuleEngine.isSplashCloseText("X"))
+        // 但广告 SDK 全屏页（类名已确认是广告）仍然认这些，那条通道不变
+        assertTrue(RuleEngine.isCloseText("close"))
+        assertTrue(RuleEngine.isCloseText("x"))
+    }
+
     // ---------- 形态约束 ----------
 
     @Test

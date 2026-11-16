@@ -52,55 +52,57 @@ object Ui {
     /**
      * 页面底色。
      *
-     * iOS 的 grouped 列表用的是「灰底 + 白卡」，这里同理：浅色下底色比卡片明显
-     * 更深一档，卡片才"浮"得起来；深色下反过来，底色比卡片更深，靠明度分层。
+     * 深色这一组直接取自 Apple 的 systemGray6 / systemGray5 深色档：
+     * `#0A0A0B` 背景 + `#1C1C1E` 卡片。之前用偏蓝绿的自调色，明度差只有十来个
+     * 色阶，整屏糊成一块；换成系统档位后背景和卡片之间能差 18 级，不用描边、
+     * 不用阴影就分得开——这是 iOS 深色设置页能"干净"的根本原因。
      */
-    val BG: Int get() = if (night) 0xFF0A0E11.toInt() else 0xFFF2F3F5.toInt()
+    val BG: Int get() = if (night) 0xFF0A0A0B.toInt() else 0xFFF4F5F6.toInt()
 
     /** 卡片底色 */
-    val CARD: Int get() = if (night) 0xFF141A1E.toInt() else 0xFFFFFFFF.toInt()
+    val CARD: Int get() = if (night) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()
 
     /** 卡片内的次级块（输入框、内嵌条、列表按下态） */
-    val CARD_SOFT: Int get() = if (night) 0xFF1C2429.toInt() else 0xFFF5F6F8.toInt()
+    val CARD_SOFT: Int get() = if (night) 0xFF2C2C2E.toInt() else 0xFFF2F4F5.toInt()
 
     /** 更深的第三层（滑块轨道、占位块） */
-    val CARD_DEEP: Int get() = if (night) 0xFF232D33.toInt() else 0xFFEBEDF0.toInt()
+    val CARD_DEEP: Int get() = if (night) 0xFF3A3A3C.toInt() else 0xFFE9ECEE.toInt()
 
-    /** 描边 / 分割线：只用在真正需要"分栏"的地方，一屏最多两三处 */
-    val OUTLINE: Int get() = if (night) 0xFF232C32.toInt() else 0xFFE8EAED.toInt()
+    /** 描边 / 分割线：只用在真正需要"分栏"的地方 */
+    val OUTLINE: Int get() = if (night) 0xFF2E2E30.toInt() else 0xFFE7EAEC.toInt()
 
     /** 主文字 */
-    val TEXT: Int get() = if (night) 0xFFF0F2F4.toInt() else 0xFF181C20.toInt()
+    val TEXT: Int get() = if (night) 0xFFF2F4F5.toInt() else 0xFF15181B.toInt()
 
     /** 次级文字 */
-    val TEXT_2: Int get() = if (night) 0xFF98A3AB.toInt() else 0xFF6B7379.toInt()
+    val TEXT_2: Int get() = if (night) 0xFF9AA3A9.toInt() else 0xFF666E74.toInt()
 
     /** 三级文字 / 占位 */
-    val TEXT_3: Int get() = if (night) 0xFF69737A.toInt() else 0xFF9AA1A7.toInt()
+    val TEXT_3: Int get() = if (night) 0xFF646C72.toInt() else 0xFF98A0A6.toInt()
 
-    /** 品牌主色 */
-    val BRAND: Int get() = if (night) 0xFF35C9B3.toInt() else 0xFF0E9E8C.toInt()
+    /** 品牌主色：提亮一档，在近黑底上才"发光" */
+    val BRAND: Int get() = if (night) 0xFF2ED8BE.toInt() else 0xFF0AA390.toInt()
 
     /** 品牌深色（用于浅色底上的文字与按下态） */
-    val BRAND_DEEP: Int get() = if (night) 0xFF6BE3D0.toInt() else 0xFF0A7A6C.toInt()
+    val BRAND_DEEP: Int get() = if (night) 0xFF74EBD6.toInt() else 0xFF08786B.toInt()
 
     /** 品牌浅底 */
-    val BRAND_SOFT: Int get() = if (night) 0xFF12302B.toInt() else 0xFFE2F3EF.toInt()
+    val BRAND_SOFT: Int get() = if (night) 0xFF12312C.toInt() else 0xFFE3F3F0.toInt()
 
     /** 品牌浅底上的文字 */
-    val ON_BRAND_SOFT: Int get() = if (night) 0xFF8FEDDD.toInt() else 0xFF08453D.toInt()
+    val ON_BRAND_SOFT: Int get() = if (night) 0xFF8CEFDF.toInt() else 0xFF07443C.toInt()
 
-    val OK: Int get() = if (night) 0xFF3ECD85.toInt() else 0xFF0F9F55.toInt()
-    val OK_SOFT: Int get() = if (night) 0xFF0E2C1D.toInt() else 0xFFE4F6EB.toInt()
+    val OK: Int get() = if (night) 0xFF3FD08A.toInt() else 0xFF0F9B55.toInt()
+    val OK_SOFT: Int get() = if (night) 0xFF0E2A1C.toInt() else 0xFFE4F6EB.toInt()
     val WARN: Int get() = if (night) 0xFFF0B23C.toInt() else 0xFFB87200.toInt()
-    val WARN_SOFT: Int get() = if (night) 0xFF2F2510.toInt() else 0xFFFFF2DC.toInt()
+    val WARN_SOFT: Int get() = if (night) 0xFF2E2410.toInt() else 0xFFFFF2DC.toInt()
     val DANGER: Int get() = if (night) 0xFFF76C62.toInt() else 0xFFC93B3B.toInt()
     val DANGER_SOFT: Int get() = if (night) 0xFF331A1A.toInt() else 0xFFFBE9E9.toInt()
 
-    /** 顶部 Hero 卡渐变起点 */
+    /** Hero 卡渐变起点 */
     val HERO_FROM: Int get() = if (night) 0xFF0E5F56.toInt() else 0xFF14B3A0.toInt()
 
-    /** 顶部 Hero 卡渐变终点 */
+    /** Hero 卡渐变终点 */
     val HERO_TO: Int get() = if (night) 0xFF0A2E2A.toInt() else 0xFF07766B.toInt()
 
     // ---------------- 尺寸 ----------------
@@ -120,8 +122,8 @@ object Ui {
     object Radius {
         const val INNER = 12f
         const val BUTTON = 14f
-        const val CARD = 20f
-        const val HERO = 26f
+        const val CARD = 24f
+        const val HERO = 30f
     }
 
     fun dp(ctx: Context, v: Float): Int = (v * ctx.resources.displayMetrics.density + 0.5f).toInt()

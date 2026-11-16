@@ -1,5 +1,7 @@
 package com.qingping
 
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -9,21 +11,13 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.util.TypedValue
 import android.view.View
+import android.view.animation.LinearInterpolator
 import kotlin.math.min
 
 /**
- * 自绘控件（0.9.12 重做）：系统控件样式受 ROM 主题影响太大，
+ * 自绘控件：系统控件样式受 ROM 主题影响太大，
  * 自绘才能保证在小米/澎湃 OS、类原生、Android 15 上长得一样。
  */
-
-/**
- * 状态环的步进参数。
- *
- * 目标是「约 30fps + 一圈 1.1 秒」：1100ms ÷ 33ms ≈ 33 步，360° ÷ 33 ≈ 10.9°。
- * 角度增量恒定是匀速转动的关键——用时间来算角度会因为掉帧而忽快忽慢。
- */
-private const val FRAME_INTERVAL_MS = 33L
-private const val STEP_DEG = 360f / 33f
 
 /** 颜色线性插值，t ∈ [0,1] */
 private fun lerpColor(a: Int, b: Int, t: Float): Int {
@@ -43,40 +37,62 @@ private fun lerpColor(a: Int, b: Int, t: Float): Int {
 }
 
 /**
- * 状态光环：服务运行中时有一小段弧在转，静止时是一个完整的淡环 + 中心实心点。
- * 只做状态指示，不承载任何数据，所以不存在"进度"的误导。
+ * 状态环：运行中时一段渐变弧在匀速旋转，静止时是一个完整的淡环 + 中心点。
  *
- * ## 为什么改成自己驱动帧（0.9.12）
+ * ## 转圈流畅性的正解（0.9.13 第三次重写，这次是对的方向）
  *
- * 旧实现用 `ValueAnimator` + 时间戳判断来"限帧"：动画仍按屏幕刷新率（120Hz）
- * 每 8.3ms 回调一次，只是在回调里丢掉约 3/4 的帧。这带来两个问题：
+ * 前两版都栽在同一个思路上——**自己算角度、自己 invalidate**：
  *
- * 1. **节奏不均**：33ms 与 8.3ms 不是整数倍关系，有效重绘落在 30fps 网格的
- *    错位处，看起来一顿一顿——比匀速 30fps 更难受；
- * 2. **白干**：动画照样每 8.3ms 唤醒一次主线程算插值再丢掉结果，省不下 CPU。
+ * - 0.9.1：`ValueAnimator` 每帧回调，再用时间戳丢掉 3/4 的帧 → 节奏不均 + 白唤醒；
+ * - 0.9.12：`postOnAnimationDelayed` 每 33ms 走固定角度 → 节奏匀了，但**还是 30fps**。
+ *   120Hz 屏上匀速圆周运动只有 30 个采样点，人眼一眼就能看出"一格一格跳"。
  *
- * 现在改成 `postOnAnimationDelayed` 自驱：每 33ms 走一个固定角度并重绘一次。
- * 唤醒次数与重绘次数同时降到 1/4，角度增量恒定，转动是匀速的。
- * 代价是主线程真卡顿时转速会变慢（而不是跳帧），对这种"呼吸感"指示器反而更自然。
+ * 只要还在主线程逐帧算角度，就注定要跟 VSYNC 抢时间，也注定只能做到 30/60fps。
+ * 主流应用（Material 的 indeterminate progress、各家 loading 环）不这么干：
+ *
+ * **它们让整个 View 旋转，把插值交给 RenderThread。**
+ *
+ * `View.ROTATION` 是 RenderNode 属性，`ObjectAnimator` 驱动它时动画在渲染线程上跑，
+ * UI 线程只在启动/停止时参与一次。结果：
+ *
+ * - 帧率 = 屏幕刷新率（这台机器 120Hz 就是 120fps），不是 30；
+ * - 主线程再怎么忙（扫描、GC），转圈都不掉帧；
+ * - `onDraw` 一次都不重复调用，只有 Rotate 变换，GPU 开销近乎为零。
+ *
+ * 所以这里的画法是：**弧线角度固定不画变**，View 整体转。
+ * 环是圆的，转起来视觉上就是弧在绕圈——和手算角度效果一致，但流畅度差一个数量级。
+ *
+ * 之前加的那段半透明"拖尾"也去掉了：它本来是想补速度感，但在低帧率下
+ * 反而像糊了一块，用户第一眼就看出是脏的。干净的一段弧更利落。
  */
 class SpinnerRingView(ctx: Context) : View(ctx) {
 
     private val d = ctx.resources.displayMetrics.density
 
-    private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    /** 底环：很淡，只交代"这是一个环" */
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        strokeWidth = 2.2f * d
+        strokeWidth = 2.4f * d
+        color = Color.WHITE
+        alpha = 40
+    }
+
+    /** 转动的弧：白→半透明白的渐变，头重尾轻，运动感来自这里 */
+    private val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 2.8f * d
         color = Color.WHITE
     }
+
     private val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
         color = Color.WHITE
     }
-    // 复用同一个 RectF。每帧 new 一个的话，120Hz 屏上等于每秒制造 120 个短命对象。
-    private val arcRect = RectF()
 
-    private var angle = -90f
+    private val rect = RectF()
+    private var rotator: ObjectAnimator? = null
 
     /** 是否旋转（= 拦截引擎正在运行） */
     var running: Boolean = false
@@ -87,105 +103,94 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
             invalidate()
         }
 
-    /** 可见性：不可见时彻底停掉自驱，不留一个还在跑的 Runnable */
-    private var visible = false
-
-    private val tick = object : Runnable {
-        override fun run() {
-            if (!running || !visible) return
-            angle = (angle + STEP_DEG) % 360f
-            invalidate()
-            // 用 postOnAnimationDelayed 而不是 postDelayed：它跟的是 VSYNC 时间轴，
-            // 不会在两次垂直同步之间插进去多画一帧。
-            postOnAnimationDelayed(this, FRAME_INTERVAL_MS)
-        }
-    }
-
     private fun startSpin() {
-        if (visible && running) {
-            removeCallbacks(tick)
-            postOnAnimationDelayed(tick, FRAME_INTERVAL_MS)
+        if (rotator != null) return
+        // 一圈 1.6 秒：状态指示器要的是"在呼吸"而不是"在赶路"。
+        // 转太快会显得焦虑，转太慢又像卡住，1.4~1.8s 是这类 loading 的常见区间。
+        val a = ObjectAnimator.ofFloat(this, View.ROTATION, 0f, 360f).apply {
+            duration = 1600L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
         }
+        rotator = a
+        a.start()
     }
 
     private fun stopSpin() {
-        removeCallbacks(tick)
-        angle = -90f
+        rotator?.cancel()
+        rotator = null
+        rotation = 0f
     }
 
-    /** 页面离开前台时调用：停掉动画，同时把状态复位，回来时能重新转起来 */
+    /** 页面离开前台时调用：停掉动画并复位角度 */
     fun stop() {
         running = false
     }
 
     override fun onVisibilityChanged(changedView: View, visibility: Int) {
         super.onVisibilityChanged(changedView, visibility)
-        visible = visibility == VISIBLE
-        if (visible) startSpin() else removeCallbacks(tick)
+        if (visibility == VISIBLE) {
+            if (running) startSpin()
+        } else {
+            stopSpin()
+        }
     }
 
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         if (visibility == VISIBLE) {
-            visible = true
-            startSpin()
+            if (running) startSpin()
         } else {
-            visible = false
-            removeCallbacks(tick)
+            stopSpin()
         }
     }
 
-    override fun onAttachedToWindow() {
-        super.onAttachedToWindow()
-        visible = isShown
-        if (visible && running) startSpin()
-    }
-
     override fun onDetachedFromWindow() {
-        visible = false
-        removeCallbacks(tick)
+        stopSpin()
         running = false
         super.onDetachedFromWindow()
     }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val side = (54f * d).toInt()
+        val side = (56f * d).toInt()
         setMeasuredDimension(side, side)
     }
 
     override fun onDraw(canvas: Canvas) {
         val cx = width / 2f
         val cy = height / 2f
-        val r = min(cx, cy) - ring.strokeWidth / 2f - 1f * d
+        val r = min(cx, cy) - arc.strokeWidth / 2f - 1f * d
+        rect.set(cx - r, cy - r, cx + r, cy + r)
 
-        // 底环：很淡，只提供"这是一个环"的轮廓
-        ring.alpha = 48
-        canvas.drawCircle(cx, cy, r, ring)
+        // 深色卡上用品牌色当主角，浅色的绿底上则必须是白色（品牌色在绿底上对比不够）
+        val base = if (Ui.night) Ui.BRAND else Color.WHITE
+        val tail = (base and 0x00FFFFFF) or 0x5A000000
+
+        // 底环
+        track.color = base
+        canvas.drawCircle(cx, cy, r, track)
 
         if (running) {
-            // 主弧：不透明；尾端再加一小段半透明弧，做出"拖动残影"的速度感
-            ring.alpha = 255
-            arcRect.set(cx - r, cy - r, cx + r, cy + r)
-            canvas.drawArc(arcRect, angle, 78f, false, ring)
-
-            ring.alpha = 90
-            canvas.drawArc(arcRect, angle - 26f, 22f, false, ring)
+            // 弧头亮、弧尾淡：Shader 沿屏幕坐标铺，对一段 100° 的小弧来说
+            // 方向上是够用的，比纯色更有体积感。
+            arc.shader = LinearGradient(
+                cx - r, cy - r, cx + r, cy + r,
+                base, tail,
+                Shader.TileMode.CLAMP
+            )
+            // 固定从 -90° 起画 100°，转动由 View.rotation 完成
+            canvas.drawArc(rect, -90f, 100f, false, arc)
+            arc.shader = null
         } else {
-            ring.alpha = 255
-            canvas.drawCircle(cx, cy, 4f * d, core)
+            core.color = base
+            canvas.drawCircle(cx, cy, 4.5f * d, core)
         }
-        ring.alpha = 255
     }
 }
 
 /**
  * 自绘开关：系统 Switch 在 MIUI 上会被套成橙色胶囊、在类原生上是灰绿，
  * 自绘保证配色统一，并且带弹性动画。
- *
- * 0.9.12：去掉 `setLayerType(LAYER_TYPE_SOFTWARE)`。原本是为了让
- * `setShadowLayer` 生效，但那等于让这个 View 放弃硬件加速、每帧在软件层重绘。
- * 现在不用阴影，改用一个稍大的半透明圆模拟"拇指落在轨道上的厚度"，
- * 效果接近，代价几乎为零。
  */
 class ToggleView(ctx: Context, initiallyOn: Boolean, private val onToggle: (Boolean) -> Unit) : View(ctx) {
 
@@ -197,7 +202,7 @@ class ToggleView(ctx: Context, initiallyOn: Boolean, private val onToggle: (Bool
         color = Color.WHITE
     }
     private var progress = if (initiallyOn) 1f else 0f
-    private var animator: android.animation.ValueAnimator? = null
+    private var animator: ValueAnimator? = null
 
     private val offColor: Int get() = if (Ui.night) 0xFF333F46.toInt() else 0xFFD6DDE1.toInt()
     private val onColor: Int get() = Ui.BRAND
@@ -219,7 +224,7 @@ class ToggleView(ctx: Context, initiallyOn: Boolean, private val onToggle: (Bool
 
     private fun animateTo(target: Float) {
         animator?.cancel()
-        val a = android.animation.ValueAnimator.ofFloat(progress, target).apply {
+        val a = ValueAnimator.ofFloat(progress, target).apply {
             duration = 190L
             // 轻微回弹：iOS 开关按下去的那一下就是这种手感，过硬会显得廉价
             interpolator = android.view.animation.PathInterpolator(0.32f, 0.72f, 0f, 1f)
@@ -259,9 +264,8 @@ class ToggleView(ctx: Context, initiallyOn: Boolean, private val onToggle: (Bool
 /**
  * 近 N 天拦截趋势的迷你柱状图。
  *
- * 0.9.12 重做视觉：柱子更细、顶部圆角更圆（ios 的胶囊柱），
- * 今天用渐变色柱 + 更实的标签，其余按时间由近到远递减饱和度。
- * 零值的日子画一条很矮的胶囊而不是细线，保持节奏又不会显得"断档"。
+ * 今天的柱子用品牌色渐变、其余按时间由近到远递减饱和度；零值日画一条很矮的
+ * 胶囊而不是细线，保持节奏又不会显得"断档"。
  */
 class MiniBarsView(ctx: Context) : View(ctx) {
 
@@ -334,7 +338,6 @@ class MiniBarsView(ctx: Context) : View(ctx) {
                 rect.set(left, top, right, chartBottom)
                 canvas.drawRoundRect(rect, radius, radius, bar)
             } else if (isToday) {
-                // 今天：上深下浅的渐变，视觉锚点，但亮度克制
                 bar.shader = LinearGradient(
                     0f, top, 0f, chartBottom,
                     Ui.BRAND,
@@ -345,7 +348,6 @@ class MiniBarsView(ctx: Context) : View(ctx) {
                 canvas.drawRoundRect(rect, radius, radius, bar)
                 bar.shader = null
             } else {
-                // 历史：按"越早越淡"降饱和度，最低保到能看见
                 val t = if (n <= 1) 0f else i.toFloat() / (n - 2).coerceAtLeast(1)
                 bar.color = lerpColor(Ui.BRAND_SOFT, Ui.BRAND, 0.35f + t.coerceIn(0f, 1f) * 0.45f)
                 bar.shader = null

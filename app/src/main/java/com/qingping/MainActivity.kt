@@ -94,12 +94,18 @@ class MainActivity : Activity() {
             isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
         }
-        // targetSdk 35 起系统强制 edge-to-edge，内容会画到状态栏和导航栏底下，
-        // 这里手动把系统栏高度让出来，否则 Hero 顶部会被状态栏压住。
-        // 左右留白 20dp：iOS 的分组列表用的是 16~20，卡片贴边太近会显得挤。
+        // 左右 20dp：iOS 的分组列表用的是 16~20，卡片贴边太近会显得挤。
+        //
+        // 关键：状态栏让位放在 ScrollView 的 paddingTop 上，而不是内容根布局上。
+        // 之前加在 root 上是错的——padding 属于滚动内容，一滚就跟着走，
+        // 卡片会钻到状态栏底下和系统时间叠在一起（0.9.12 实机截图确认过）。
+        // ScrollView 的 padding 是固定的，配合 clipToPadding=false 还能让内容
+        // 从半透明状态栏下面自然滑过。
+        scroll.setPadding(0, statusBarHeight() + Ui.dp(this, Ui.Space.M), 0, 0)
+        scroll.clipToPadding = false
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(Ui.dp(this@MainActivity, Ui.Space.XL), statusBarHeight() + Ui.dp(this@MainActivity, 12f),
+            setPadding(Ui.dp(this@MainActivity, Ui.Space.XL), 0,
                 Ui.dp(this@MainActivity, Ui.Space.XL), navBarHeight() + Ui.dp(this@MainActivity, Ui.Space.XXL))
         }
         scroll.addView(root, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -111,10 +117,10 @@ class MainActivity : Activity() {
         setContentView(scroll)
 
         scroll.post {
-            root.addView(buildTrendCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
-            root.addView(buildAppCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
-            root.addView(buildRuleCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
-            root.addView(buildDiagCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+            root.addView(buildTrendCard(), matchWrap(Ui.dp(this, Ui.Space.L)))
+            root.addView(buildAppCard(), matchWrap(Ui.dp(this, Ui.Space.L)))
+            root.addView(buildRuleCard(), matchWrap(Ui.dp(this, Ui.Space.L)))
+            root.addView(buildDiagCard(), matchWrap(Ui.dp(this, Ui.Space.L)))
             root.addView(buildAboutCard(), matchWrap(0))
             uiReady = true
             listSig = ""
@@ -142,48 +148,68 @@ class MainActivity : Activity() {
     // ================= Hero =================
 
     /**
-     * 顶部主卡（0.9.12 重做）。
+     * 顶部主卡（0.9.13 第三次重做）。
      *
-     * 三处关键变化：
-     * 1. **去掉卡内分割线**。iOS 的摘要卡从来不在卡中间横一道线，靠间距和字重分组；
-     *    一根 1px 白线在渐变上其实最显廉价。
-     * 2. **数字放大、标签缩小**。原先是 38sp 数字 + 12sp 标签，比例接近 3:1；
-     *    现在 42sp + 11sp，接近 4:1，数字才是主信息，标签退成注脚。
-     * 3. **装饰圆改成极淡的光斑**，只负责打破大色块的单调，绝不能抢字。
+     * 上一版在深色下铺了整块青绿渐变，实际上很"应用模板"——大面积饱和色
+     * 压在近黑背景上，眼睛不知道该看哪。这一版分成两套逻辑：
+     *
+     * - **深色**：卡片用比背景亮一档的表面色，左上角一团品牌色的柔和径向光晕
+     *   （不是硬边圆形，是渐变到透明），数字本身用品牌色当视觉焦点。
+     *   这是 iOS 深色模式下"彩色卡变深色卡 + 内容色"的做法。
+     * - **浅色**：保留品牌渐变，因为浅底上彩色卡是加分项，不会压眼睛。
+     *
+     * 两套的排版完全一致，只是着色不同，所以维护成本不高。
      */
     private fun buildHero(): FrameLayout {
+        val night = Ui.night
         val hero = FrameLayout(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(Ui.Radius.HERO).toFloat()
-                orientation = GradientDrawable.Orientation.TL_BR
-                colors = intArrayOf(Ui.HERO_FROM, Ui.HERO_TO)
+            background = if (night) {
+                Ui.round(this@MainActivity, Ui.CARD, Ui.Radius.HERO)
+            } else {
+                GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(Ui.Radius.HERO).toFloat()
+                    orientation = GradientDrawable.Orientation.TL_BR
+                    colors = intArrayOf(Ui.HERO_FROM, Ui.HERO_TO)
+                }
             }
             clipToOutline = true
             Ui.liftCard(this, this@MainActivity, 2f)
         }
 
-        // 右上角光斑：两层同心极淡圆，模拟品牌色的"呼吸"
-        hero.addView(View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0x14FFFFFF)
-            }
-        }, FrameLayout.LayoutParams(dp(200f), dp(200f)).apply {
-            gravity = Gravity.TOP or Gravity.END
-            topMargin = -dp(86f)
-            rightMargin = -dp(64f)
-        })
-        hero.addView(View(this).apply {
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0x0DFFFFFF)
-            }
-        }, FrameLayout.LayoutParams(dp(128f), dp(128f)).apply {
-            gravity = Gravity.TOP or Gravity.END
-            topMargin = dp(52f)
-            rightMargin = dp(30f)
-        })
+        // 深色下那团光晕：从品牌色 22% 渐到全透明，铺得比卡片大，
+        // 只露出左上一角，像屏幕本身在发光。
+        if (night) {
+            hero.addView(View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    gradientType = GradientDrawable.RADIAL_GRADIENT
+                    colors = intArrayOf(0x382ED8BE, 0x002ED8BE)
+                    gradientRadius = dp(300f).toFloat()
+                }
+            }, FrameLayout.LayoutParams(dp(620f), dp(620f)).apply {
+                gravity = Gravity.TOP or Gravity.START
+                topMargin = -dp(300f)
+                leftMargin = -dp(200f)
+            })
+        } else {
+            // 浅色：保留原来的装饰光斑，只是更淡
+            hero.addView(View(this).apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(0x14FFFFFF)
+                }
+            }, FrameLayout.LayoutParams(dp(200f), dp(200f)).apply {
+                gravity = Gravity.TOP or Gravity.END
+                topMargin = -dp(86f)
+                rightMargin = -dp(64f)
+            })
+        }
+
+        val titleColor = if (night) Ui.TEXT else Color.WHITE
+        val subColor = if (night) Ui.TEXT_2 else 0xC4FFFFFF.toInt()
+        val numColor = if (night) Ui.BRAND else Color.WHITE
+        val labelColor = if (night) Ui.TEXT_3 else 0xA6FFFFFF.toInt()
 
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -198,11 +224,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
-        brandRow.addView(Ui.text(this, "清屏", 20f, Color.WHITE, bold = true))
+        brandRow.addView(Ui.text(this, "清屏", 20f, titleColor, bold = true))
         brandRow.addView(LinearLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
         })
-        brandRow.addView(Ui.text(this, "v" + versionName(), 11f, 0x99FFFFFF.toInt()).apply {
+        brandRow.addView(Ui.text(this, "v" + versionName(), 11f, labelColor).apply {
             letterSpacing = 0.02f
         })
         col.addView(brandRow)
@@ -220,8 +246,8 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             setPadding(dp(Ui.Space.L), 0, dp(Ui.Space.S), 0)
         }
-        statusTitle = Ui.text(this, "", 16f, Color.WHITE, bold = true)
-        statusSub = Ui.text(this, "", 12f, 0xC4FFFFFF.toInt())
+        statusTitle = Ui.text(this, "", 17f, titleColor, bold = true)
+        statusSub = Ui.text(this, "", 12f, subColor)
         sTexts.addView(statusTitle)
         sTexts.addView(statusSub, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
@@ -234,10 +260,10 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(Ui.Space.L), 0, 0)
         }
-        numToday = Ui.bigNumber(this, "0", 42f, Color.WHITE)
-        numTotal = Ui.bigNumber(this, "0", 42f, Color.WHITE)
-        nums.addView(numColumn(numToday, "今日拦截"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        nums.addView(numColumn(numTotal, "累计拦截"), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
+        numToday = Ui.bigNumber(this, "0", 46f, numColor)
+        numTotal = Ui.bigNumber(this, "0", 46f, numColor)
+        nums.addView(numColumn(numToday, "今日拦截", labelColor), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        nums.addView(numColumn(numTotal, "累计拦截", labelColor), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
             it.leftMargin = dp(Ui.Space.XL)
         })
         col.addView(nums)
@@ -246,12 +272,14 @@ class MainActivity : Activity() {
         grantBtn = Ui.primaryButton(this, "前往无障碍设置", {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }).apply {
-            background = StateListDrawable().apply {
-                addState(intArrayOf(android.R.attr.state_pressed),
-                    Ui.round(this@MainActivity, 0xCCFFFFFF.toInt(), Ui.Radius.BUTTON))
-                addState(intArrayOf(), Ui.round(this@MainActivity, Color.WHITE, Ui.Radius.BUTTON))
+            if (!night) {
+                background = StateListDrawable().apply {
+                    addState(intArrayOf(android.R.attr.state_pressed),
+                        Ui.round(this@MainActivity, 0xCCFFFFFF.toInt(), Ui.Radius.BUTTON))
+                    addState(intArrayOf(), Ui.round(this@MainActivity, Color.WHITE, Ui.Radius.BUTTON))
+                }
+                setTextColor(Ui.BRAND_DEEP)
             }
-            setTextColor(Ui.BRAND_DEEP)
             visibility = View.GONE
         }
         col.addView(grantBtn, LinearLayout.LayoutParams(
@@ -262,11 +290,11 @@ class MainActivity : Activity() {
     }
 
     /** 数字 + 标签的竖排单元。标签退到 11sp，让数字独占视觉重量 */
-    private fun numColumn(num: TextView, label: String): LinearLayout =
+    private fun numColumn(num: TextView, label: String, labelColor: Int): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(num)
-            addView(Ui.text(this@MainActivity, label, 11f, 0xA6FFFFFF.toInt()).apply {
+            addView(Ui.text(this@MainActivity, label, 11f, labelColor).apply {
                 setPadding(0, dp(Ui.Space.XS), 0, 0)
                 letterSpacing = 0.02f
             })
@@ -340,6 +368,10 @@ class MainActivity : Activity() {
 
         val icon = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
+            // 图标裁成圆角：clipToOutline 需要 background 提供 outline，
+            // 只设 clipToOutline 而不给 background 是不生效的（0.9.12 的遗漏）。
+            // 背景用全透明圆角矩形，只为提供轮廓，不参与绘制。
+            background = Ui.round(this@MainActivity, Color.TRANSPARENT, 10f)
             clipToOutline = true
         }
         attachIcon(icon, s.pkg)
