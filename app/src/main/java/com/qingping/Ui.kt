@@ -4,7 +4,14 @@ import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -445,4 +452,73 @@ object Ui {
         }
         w.decorView.systemUiVisibility = flags
     }
+}
+
+/**
+ * Hero 卡背景：圆角底 + 左上角一团品牌色径向光晕。
+ *
+ * ## 为什么画在 background 里而不是用子 View（0.9.15 修）
+ *
+ * 0.9.14 把光晕做成一个 620dp × 620dp 的 `View` 塞进 `FrameLayout`，
+ * 结果整张卡被撑到 620dp 高——实机截图里"数字下面一大片空白"就是这么来的。
+ * `FrameLayout` 的 `wrap_content` 取所有子 View 的最大高度，装饰元素参与了测量。
+ *
+ * 画成 background 后它完全不参与布局，卡的高度只由内容决定。
+ * 用 `RadialGradient` 而不是硬边圆：光晕要"散"进底色里，硬边圆看着像贴纸。
+ */
+class HeroBackground(
+    private val bgColor: Int,
+    private val radiusPx: Float,
+    private val glowColor: Int,
+    private val glowRadiusPx: Float
+) : Drawable() {
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val clipPath = Path()
+
+    init {
+        // glowColor 的低 24 位保留，alpha 由调用方给；渐变终点用同色全透明
+        glow.shader = null
+    }
+
+    override fun draw(canvas: Canvas) {
+        val b = bounds
+        if (b.isEmpty) return
+        val l = b.left.toFloat()
+        val t = b.top.toFloat()
+        val r = b.right.toFloat()
+        val bo = b.bottom.toFloat()
+
+        // 圆角裁剪：光晕要跟着卡片圆角走，不能溢出到卡片外
+        clipPath.reset()
+        clipPath.addRoundRect(l, t, r, bo, radiusPx, radiusPx, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(clipPath)
+
+        canvas.drawRoundRect(l, t, r, bo, radiusPx, radiusPx, fill)
+
+        // 光晕圆心放在左上角外侧一点，这样卡片里看到的是"从角上漫出来"的效果
+        glow.shader = RadialGradient(
+            l, t, glowRadiusPx,
+            glowColor, glowColor and 0x00FFFFFF,
+            Shader.TileMode.CLAMP
+        )
+        canvas.drawRect(l, t, r, bo, glow)
+
+        canvas.restore()
+    }
+
+    override fun setAlpha(alpha: Int) {
+        fill.alpha = alpha
+        glow.alpha = alpha
+    }
+
+    override fun setColorFilter(colorFilter: ColorFilter?) {
+        fill.colorFilter = colorFilter
+        glow.colorFilter = colorFilter
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }

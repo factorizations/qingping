@@ -1,6 +1,5 @@
 package com.qingping
 
-import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
@@ -9,15 +8,19 @@ import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.SystemClock
 import android.util.TypedValue
 import android.view.View
-import android.view.animation.LinearInterpolator
 import kotlin.math.min
 
 /**
  * 自绘控件：系统控件样式受 ROM 主题影响太大，
  * 自绘才能保证在小米/澎湃 OS、类原生、Android 15 上长得一样。
  */
+
+/** 状态环一圈的时长（毫秒）。1.4~1.8s 是 loading 环的常见区间，太快显焦虑 */
+private const val SPIN_PERIOD_MS = 1600L
+
 
 /** 颜色线性插值，t ∈ [0,1] */
 private fun lerpColor(a: Int, b: Int, t: Float): Int {
@@ -92,7 +95,19 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
     }
 
     private val rect = RectF()
-    private var rotator: ObjectAnimator? = null
+
+    /**
+     * 当前弧线角度。
+     *
+     * 0.9.15 改回"逐帧计算 + invalidate"，但**不再限帧**：
+     * 每帧跟随 VSYNC（`postOnAnimation`），60/120Hz 屏幕就是 60/120fps。
+     * 0.9.12 卡是因为我把步长限成 33ms（30fps）；0.9.14 换 `View.rotation`
+     * 想交给 RenderThread，实机验证没转起来——那条路在自绘 View 上不可靠。
+     * 满帧重绘一个 56dp 的圆环，GPU 成本可以忽略，而"转得顺"是第一位的。
+     */
+    private var angle = -90f
+    private var startedAt = 0L
+    private var ticking = false
 
     /** 是否旋转（= 拦截引擎正在运行） */
     var running: Boolean = false
@@ -103,23 +118,33 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
             invalidate()
         }
 
-    private fun startSpin() {
-        if (rotator != null) return
-        // 一圈 1.6 秒：状态指示器要的是"在呼吸"而不是"在赶路"。
-        // 转太快会显得焦虑，转太慢又像卡住，1.4~1.8s 是这类 loading 的常见区间。
-        val a = ObjectAnimator.ofFloat(this, View.ROTATION, 0f, 360f).apply {
-            duration = 1600L
-            repeatCount = ValueAnimator.INFINITE
-            interpolator = LinearInterpolator()
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!running) {
+                ticking = false
+                return
+            }
+            val el = (SystemClock.uptimeMillis() - startedAt) % SPIN_PERIOD_MS
+            angle = -90f + el * 360f / SPIN_PERIOD_MS
+            invalidate()
+            // 下一个动画帧继续，跟随 VSYNC。比 postOnAnimationDelayed 少了人为节流
+            postOnAnimation(this)
         }
-        rotator = a
-        a.start()
+    }
+
+    private fun startSpin() {
+        if (ticking) return
+        ticking = true
+        startedAt = SystemClock.uptimeMillis()
+        postOnAnimation(tick)
+        invalidate()
     }
 
     private fun stopSpin() {
-        rotator?.cancel()
-        rotator = null
-        rotation = 0f
+        ticking = false
+        removeCallbacks(tick)
+        angle = -90f
+        invalidate()
     }
 
     /** 页面离开前台时调用：停掉动画并复位角度 */
@@ -143,6 +168,11 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
         } else {
             stopSpin()
         }
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        if (running) startSpin()
     }
 
     override fun onDetachedFromWindow() {
@@ -171,15 +201,13 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
         canvas.drawCircle(cx, cy, r, track)
 
         if (running) {
-            // 弧头亮、弧尾淡：Shader 沿屏幕坐标铺，对一段 100° 的小弧来说
-            // 方向上是够用的，比纯色更有体积感。
+            // 弧头亮、弧尾淡
             arc.shader = LinearGradient(
                 cx - r, cy - r, cx + r, cy + r,
                 base, tail,
                 Shader.TileMode.CLAMP
             )
-            // 固定从 -90° 起画 100°，转动由 View.rotation 完成
-            canvas.drawArc(rect, -90f, 100f, false, arc)
+            canvas.drawArc(rect, angle, 100f, false, arc)
             arc.shader = null
         } else {
             core.color = base

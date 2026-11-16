@@ -163,8 +163,15 @@ class MainActivity : Activity() {
     private fun buildHero(): FrameLayout {
         val night = Ui.night
         val hero = FrameLayout(this).apply {
+            // 深色：纯色底 + 径向光晕，画在 background 里（不参与测量）
+            // 浅色：品牌渐变本身够好看，不再叠装饰，避免又撑出一块空白
             background = if (night) {
-                Ui.round(this@MainActivity, Ui.CARD, Ui.Radius.HERO)
+                HeroBackground(
+                    Ui.CARD,
+                    dp(Ui.Radius.HERO).toFloat(),
+                    0x3A2ED8BE,
+                    dp(320f).toFloat()
+                )
             } else {
                 GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
@@ -175,35 +182,6 @@ class MainActivity : Activity() {
             }
             clipToOutline = true
             Ui.liftCard(this, this@MainActivity, 2f)
-        }
-
-        // 深色下那团光晕：从品牌色 22% 渐到全透明，铺得比卡片大，
-        // 只露出左上一角，像屏幕本身在发光。
-        if (night) {
-            hero.addView(View(this).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    gradientType = GradientDrawable.RADIAL_GRADIENT
-                    colors = intArrayOf(0x382ED8BE, 0x002ED8BE)
-                    gradientRadius = dp(300f).toFloat()
-                }
-            }, FrameLayout.LayoutParams(dp(620f), dp(620f)).apply {
-                gravity = Gravity.TOP or Gravity.START
-                topMargin = -dp(300f)
-                leftMargin = -dp(200f)
-            })
-        } else {
-            // 浅色：保留原来的装饰光斑，只是更淡
-            hero.addView(View(this).apply {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(0x14FFFFFF)
-                }
-            }, FrameLayout.LayoutParams(dp(200f), dp(200f)).apply {
-                gravity = Gravity.TOP or Gravity.END
-                topMargin = -dp(86f)
-                rightMargin = -dp(64f)
-            })
         }
 
         val titleColor = if (night) Ui.TEXT else Color.WHITE
