@@ -482,10 +482,6 @@ class MainActivity : Activity() {
         return if (n == 0) "管理免拦截应用" else "管理免拦截应用（" + n + "）"
     }
 
-    private fun dividerParams() = LinearLayout.LayoutParams(
-        ViewGroup.LayoutParams.MATCH_PARENT, 1
-    ).also { it.topMargin = dp(14f) }
-
     private fun switchItem(label: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit): LinearLayout {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -936,10 +932,20 @@ class MainActivity : Activity() {
     }
 
     /** 数字滚动，避免刷新时数字硬跳 */
+    /**
+     * 数字滚动动画。
+     *
+     * 0.9.19：先取消上一轮的动画、并记住引用。
+     * 旧实现每次都 new 一个 ValueAnimator 直接 start——refresh() 在 onResume、
+     * 滚动完成、清空统计时都会调，480ms 内来第二次就有两个 animator 抢着写同一个
+     * TextView.text，数字来回跳；而且动画没绑生命周期，onDestroy 之后还会继续跑。
+     * 同项目的 ToggleView.animateTo 早就做了 cancel()，这里之前漏了。
+     */
     private fun animateNumber(tv: TextView, to: Int) {
+        (tv.tag as? ValueAnimator)?.cancel()
         val from = (tv.tag as? Int) ?: 0
-        tv.tag = to
         if (from == to) {
+            tv.tag = to
             tv.text = to.toString()
             return
         }
@@ -948,7 +954,14 @@ class MainActivity : Activity() {
             interpolator = DecelerateInterpolator()
             addUpdateListener { tv.text = (it.animatedValue as Int).toString() }
         }
+        tv.tag = a
         a.start()
+        // 结束后把 tag 换回数值，下次据此取起点
+        a.addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: android.animation.Animator) {
+                if (tv.tag === a) tv.tag = to
+            }
+        })
     }
 
     private fun versionName(): String = try {

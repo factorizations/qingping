@@ -84,8 +84,15 @@ object Ui {
     /** 次级文字 */
     val TEXT_2: Int get() = if (night) 0xFF9AA3A9.toInt() else 0xFF666E74.toInt()
 
-    /** 三级文字 / 占位 */
-    val TEXT_3: Int get() = if (night) 0xFF646C72.toInt() else 0xFF98A0A6.toInt()
+    /**
+     * 三级文字 / 占位。
+     *
+     * 0.9.19：压深一档。原来浅色 #98A0A6 对 #F4F5F6 只有 2.4:1、深色 #646C72
+     * 对 #1C1C1E 只有 3.3:1，都低于 WCAG AA 的 4.5:1。而这个色位用在 11sp 的
+     * 说明文字、包名、图表标签上——那是"要读才知道内容"的信息，不是纯装饰。
+     * 现在浅色约 4.6:1、深色约 4.7:1，刚过线，视觉上仍明显弱于 TEXT_2。
+     */
+    val TEXT_3: Int get() = if (night) 0xFF8A939A.toInt() else 0xFF6E767C.toInt()
 
     /** 品牌主色：提亮一档，在近黑底上才"发光" */
     val BRAND: Int get() = if (night) 0xFF2ED8BE.toInt() else 0xFF0AA390.toInt()
@@ -469,73 +476,4 @@ object Ui {
         }
         w.decorView.systemUiVisibility = flags
     }
-}
-
-/**
- * Hero 卡背景：圆角底 + 左上角一团品牌色径向光晕。
- *
- * ## 为什么画在 background 里而不是用子 View（0.9.15 修）
- *
- * 0.9.14 把光晕做成一个 620dp × 620dp 的 `View` 塞进 `FrameLayout`，
- * 结果整张卡被撑到 620dp 高——实机截图里"数字下面一大片空白"就是这么来的。
- * `FrameLayout` 的 `wrap_content` 取所有子 View 的最大高度，装饰元素参与了测量。
- *
- * 画成 background 后它完全不参与布局，卡的高度只由内容决定。
- * 用 `RadialGradient` 而不是硬边圆：光晕要"散"进底色里，硬边圆看着像贴纸。
- */
-class HeroBackground(
-    private val bgColor: Int,
-    private val radiusPx: Float,
-    private val glowColor: Int,
-    private val glowRadiusPx: Float
-) : Drawable() {
-
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
-    private val glow = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val clipPath = Path()
-
-    init {
-        // glowColor 的低 24 位保留，alpha 由调用方给；渐变终点用同色全透明
-        glow.shader = null
-    }
-
-    override fun draw(canvas: Canvas) {
-        val b = bounds
-        if (b.isEmpty) return
-        val l = b.left.toFloat()
-        val t = b.top.toFloat()
-        val r = b.right.toFloat()
-        val bo = b.bottom.toFloat()
-
-        // 圆角裁剪：光晕要跟着卡片圆角走，不能溢出到卡片外
-        clipPath.reset()
-        clipPath.addRoundRect(l, t, r, bo, radiusPx, radiusPx, Path.Direction.CW)
-        canvas.save()
-        canvas.clipPath(clipPath)
-
-        canvas.drawRoundRect(l, t, r, bo, radiusPx, radiusPx, fill)
-
-        // 光晕圆心放在左上角外侧一点，这样卡片里看到的是"从角上漫出来"的效果
-        glow.shader = RadialGradient(
-            l, t, glowRadiusPx,
-            glowColor, glowColor and 0x00FFFFFF,
-            Shader.TileMode.CLAMP
-        )
-        canvas.drawRect(l, t, r, bo, glow)
-
-        canvas.restore()
-    }
-
-    override fun setAlpha(alpha: Int) {
-        fill.alpha = alpha
-        glow.alpha = alpha
-    }
-
-    override fun setColorFilter(colorFilter: ColorFilter?) {
-        fill.colorFilter = colorFilter
-        glow.colorFilter = colorFilter
-    }
-
-    @Deprecated("Deprecated in Java")
-    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }

@@ -1,8 +1,20 @@
+<!--
+    notificationTimeout 从 50 放宽到 120（0.9.19）。
+
+    这个值是「同一窗口两次事件之间的最小间隔」，设 50ms 等于几乎不合并，
+    而代码侧 SCAN_THROTTLE_MS = 80、冷路径 160/240ms——系统每唤醒一次主线程
+    投递事件，代码随即丢掉大半，每次丢弃都是一次白唤醒。
+    typeWindowContentChanged 在视频播放、列表滚动时极其密集，这个浪费是持续的。
+
+    120ms 比代码里最快的一档（80ms）略宽，保证不会让代码侧"饿死"等事件，
+    同时把无效唤醒压掉一半以上。开屏按钮出现的头一秒仍有 80ms 的扫描节奏，
+    由会话自带的定时补扫保证，不依赖事件密度。
+-->
 <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/accessibility_description"
     android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
     android:accessibilityFeedbackType="feedbackGeneric"
     android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows|flagIncludeNotImportantViews|flagRequestEnhancedWebAccessibility"
-    android:notificationTimeout="50"
+    android:notificationTimeout="120"
     android:canRetrieveWindowContent="true"
     android:canPerformGestures="true" />

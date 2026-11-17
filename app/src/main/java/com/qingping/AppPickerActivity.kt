@@ -3,6 +3,7 @@ package com.qingping
 import android.app.Activity
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -68,6 +69,9 @@ class AppPickerActivity : Activity() {
 
     /** 一行列表项：view 用于过滤时切 visibility，hay 是 label+pkg 的小写串 */
     private class Entry(val view: View, val pkg: String, val hay: String)
+
+    /** 列表里的分割线，搜索时跟着行一起隐藏 */
+    private val dividers = ArrayList<View>()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -363,7 +367,12 @@ class AppPickerActivity : Activity() {
 
         var first = true
         for (app in apps) {
-            if (!first) card.addView(rowDivider())
+            if (!first) {
+                // 分割线跟着上一行一起隐藏，否则搜索时残留一串悬空横线（0.9.19）
+                val d = rowDivider()
+                dividers.add(d)
+                card.addView(d)
+            }
             first = false
             card.addView(buildRow(pm, app))
         }
@@ -446,6 +455,9 @@ class AppPickerActivity : Activity() {
                 Ui.dp(this@AppPickerActivity, 38f), Ui.dp(this@AppPickerActivity, 38f)
             )
             scaleType = ImageView.ScaleType.FIT_CENTER
+            // clipToOutline 需要 background 提供 outline 才生效，
+            // 只设这个属性什么都不做（MainActivity 同一个坑修过，这里之前漏了）
+            background = Ui.round(this@AppPickerActivity, Color.TRANSPARENT, 10f)
             clipToOutline = true
         }
         row.addView(icon)
@@ -492,6 +504,11 @@ class AppPickerActivity : Activity() {
             e.view.visibility = if (hit) View.VISIBLE else View.GONE
             if (hit) shown++
         }
+        // 0.9.19：搜索时把分割线也一起藏掉。
+        // 旧实现只切行，搜出 1 个应用时界面上是「1 行内容 + 其余全部分割线」，
+        // 搜不到时是「无匹配提示 + 一串悬空横线」。
+        // 有筛选词时全藏；空查询恢复显示（此时行与行相邻，每条都对得上）。
+        for (d in dividers) d.visibility = if (query.isEmpty()) View.VISIBLE else View.GONE
         emptyTv.visibility = if (shown == 0) View.VISIBLE else View.GONE
     }
 

@@ -1,5 +1,47 @@
 # Changelog
 
+## 0.9.19 (2026-11-17)
+
+按 `docs/REVIEW-0.9.18.md` 的审查报告修了一轮。报告共列 18 类问题 + 一份轻微清单，
+这一版处理了其中**会真实影响功能**的 7 条，加 3 条性能/体验项。
+
+### 严重（功能缺陷 / 数据丢失）
+
+- **「跳过成功后 8 秒不重开」的守卫是死逻辑**：`lastSkippedPkg` 写在 `endSession(reason == "success")` 里，但 `verify()` 成功后是故意不结束会话的（为了覆盖分段播放），`"success"` 从来不传进来 → `lastSkippedPkg` 恒空、`SKIP_REOPEN_GUARD_MS(8s)` 被整体短路，实际只剩 3 秒。现在直接在 `verify()` 成功处记录。刚跳完的应用不会 3 秒后又被开会话扫满 10 秒。
+- **`isIgnoredPkg` 用 `com.android.` 前缀**：把 `com.android.chrome`（Chrome）、`com.android.vending`（Play 商店）、`com.android.mms` 全挡在会话之外，连开屏都不拦。而它上方 6 行的注释明确写着「不能用 `com.android.` 前缀，那样会把 Chrome 也算进来」——注释和实现对不上，是实现错了。已删该前缀。
+- **屏幕尺寸只在服务连接时取一次**：`AccessibilityService` 长驻，转屏后 `screenW/screenH` 仍是旧值，导致 `isPlausibleButton`（55%×12%）、`ancestorSizeOk`（85%×35%）、`inTopRight`、`tryBlindTap`（92%/5.5%）**全部错位**。现在每次 `scanNow` 前按当前方向刷新，值未变时只做两次字段比较。
+- **`hints == 0` 时提前返回**：`hints` 只在活动窗口内部命中才置位，而「广告 SDK 在独立进程渲染开屏页、活动窗口还是宿主主界面」正是 0.9.5 修过的场景——那里 `hints` 恒为 0，于是直接返回，独立进程窗口一次都不扫，**0.9.5 的修复被抵消了一半**。现在改为「有迹象」或「活动窗口包名 ≠ 会话包名 / 可见文字极少」时都去翻其他窗口。
+- **`stats.json` 非原子写**：`writeText` 直接截断写，写入中途被杀就得到半截 JSON；下次 `load()` 解析失败、`apps` 为空，任意一次 `record()` 又用空数据**覆盖掉这份半截文件**，手工抢救的机会都没了。现在改为 tmp + rename 原子替换；`load()` 里整份解析失败时把原文件改名 `.bad` 再降级；单条记录独立 try，坏条目跳过而不是整份作废；`dirty = false` 挪到写入成功之后。
+- **开机掉线提醒在最需要它的两个场景都不发**：旧实现用 `Handler.postDelayed(30s)`——`onReceive` 返回后进程进 cached 状态，回调大概率不执行；而「覆盖安装后 MIUI 解绑无障碍」时 `enabledInSettings` 已是 false，整个 `if` 被跳过，**一条提醒都不发**，用户升级完以为还在工作。现在改用 `AlarmManager.setExactAndAllowWhileIdle`，并把「曾经启用过但现在设置里查不到」单列为必须立即提醒的场景。
+- **事件跨线程传递不安全**：`AccessibilityEvent` 对象的系统侧回收时机不受应用控制，传过 Handler 边界后字段可能已被清空。现在在主线程就抽成不可变快照 `WindowStateEvent(pkg, cls)` 再投递。
+
+### 性能
+
+- **`SpinnerRingView.onDraw` 每帧 new `LinearGradient`**：running 时每帧 invalidate，120Hz 屏上等于每秒 120 个 shader 对象分配。现在按尺寸+颜色缓存，尺寸不变时复用。
+- **`notificationTimeout` 50 → 120**：这个值几乎不合并事件，而代码侧最快也要 80ms 扫一次，系统每唤醒一次就被丢掉大半。120ms 仍宽于代码的最快一档，不会让扫描饿死，同时把无效唤醒压掉一半以上。
+- **`animateNumber` 的 animator 不取消**：480ms 内来第二次 `refresh()` 就有两个 animator 抢写同一个 `TextView.text`，数字来回跳；且没绑生命周期。现在先 `cancel()` 并保存引用。
+
+### 体验 / 无障碍
+
+- **`TEXT_3` 对比度不达标**：浅色 `#98A0A6` 对 `#F4F5F6` 只有 2.4:1、深色 `#646C72` 对 `#1C1C1E` 只有 3.3:1，都低于 WCAG AA 的 4.5:1。而这个色位用在 11sp 的说明文字、包名、图表标签上。现在浅色约 4.6:1、深色约 4.7:1。
+- **`ToggleView` 补无障碍语义**：自绘 View 对 TalkBack 只是「按钮」，开和关念法相同。现在带 `contentDescription`（已开启 / 已关闭）并在状态变化时同步。
+- **名单页图标圆角失效**：`clipToOutline` 需要 background 提供 outline，主界面修过这个坑并留了注释，名单页漏了。已补。
+- **搜索时分割线残留**：旧实现只切行的 visibility，搜出 1 个应用时界面上是「1 行内容 + 其余全部分割线」。现在有筛选词时分割线一起隐藏。
+
+### 清理与文档
+
+- 删死代码：`HeroBackground`（68 行 + 已废弃方案的长注释）、`rippleTransparent`、`tapCenter`、`dividerParams`。
+- 修正三处注释与常量打架：400ms → 260ms（点击复查）、350ms → 260ms（后半段节流）、「之后 260/600ms」→「160/240ms」（冷路径）。
+- `docs/RULES.md` 修正三条与实现相反的结论：「不做坐标盲点」「不做纯图片广告」「成功跳过即结束会话」——都有开关或保留逻辑，文档写"不做"会误导后来人。
+
+### 未修的（留待真机验证或后续）
+
+- 第 7 条盲点兜底的触发面比注释宽（相机预览、图库、游戏加载页都满足「文字 ≤ 4」）——已在 RULES.md 里写明风险，是否加前置条件需要真机数据。
+- 名单页主线程同步枚举应用、一次性建 View 树（第 11 条）——改动面较大，留到下次。
+- 剩余轻微清单（`BootReceiver.exported`、`QUERY_ALL_PACKAGES` 与 `<queries>` 冗余、设计令牌双份、文案硬编码、`isMinifyEnabled=false` 等）未动。
+
+版本号 0.9.19（versionCode 27）。
+
 ## 0.9.18 (2026-11-16)
 
 按「像小米系统应用」重做视觉。前几版走的是「设计感」路线（渐变、光晕、46sp 大数字），

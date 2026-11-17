@@ -163,4 +163,20 @@ class RuleEngineTest {
         assertTrue(RuleEngine.isExcludedText("Skip tutorial"))
         assertFalse(RuleEngine.isExcludedText("跳过"))
     }
+
+    /**
+     * 0.9.19 回归：黑名单里必须是「秒后自动」而不是「秒后」。
+     *
+     * 写成「秒后」会把「3秒后关闭」「5秒后跳过」这类真按钮一起误杀，
+     * 而它们是开屏倒计时最常见的形式之一。这个坑 0.9.11 被单测抓到过，
+     * 这里单独钉一条，避免将来"优化正则"时又被合并回去。
+     */
+    @Test
+    fun secondsBeforeCloseIsNotExcluded() {
+        assertTrue(RuleEngine.isSkipText("3秒后关闭"))
+        assertTrue(RuleEngine.isSkipText("5秒后跳过"))
+        // 而提示语必须仍然被挡住
+        assertFalse(RuleEngine.isSkipText("5秒后自动跳过"))
+        assertTrue(RuleEngine.isExcludedText("5秒后自动跳过"))
+    }
 }

@@ -50,7 +50,7 @@ class AdAccessibilityService : AccessibilityService() {
         /**
          * 会话后半段的扫描间隔。
          * 跳过按钮基本都出现在开屏后 1 秒内，前 12 次扫描已经足够密，
-         * 之后继续用 120ms 全树遍历只是白白烧电，放宽到 350ms。
+         * 之后继续用 120ms 全树遍历只是白白烧电，放宽到 260ms。
          */
         private const val LATE_SCAN_THROTTLE_MS = 260L
 
@@ -76,7 +76,7 @@ class AdAccessibilityService : AccessibilityService() {
          * 冷路径节流：本会话还没发现任何广告迹象时的扫描节奏。
          *
          * 绝大多数应用切换根本没有开屏广告，旧实现照样按 120ms 把整棵界面树
-         * 扫满 8 秒。改成前 3 次灵敏、之后 260ms、再往后 600ms，8 秒窗口内的
+         * 扫满 10 秒。改成前 3 次灵敏、之后 160ms、再往后 240ms，10 秒窗口内的
          * 扫描次数从约 30 次降到 15 次上下，而开屏按钮真正出现的那 1 秒内
          * 仍然是高频。一旦扫到跳过文案 / skip 型 id / 右上角关闭，立刻转回高频。
          */
@@ -195,13 +195,36 @@ class AdAccessibilityService : AccessibilityService() {
     private var keyguard: KeyguardManager? = null
     private var power: PowerManager? = null
 
+    /**
+     * 按当前方向重新取一次屏幕尺寸（0.9.19）。
+     *
+     * 旧实现只在 onServiceConnected 里取一次，而 AccessibilityService 是长驻的。
+     * 用户横屏看视频 / 玩游戏之后再回某个应用，screenW/screenH 仍是竖屏值，
+     * 于是所有按比例做的判定全部错位：
+     *
+     * - isPlausibleButton（55%×12%）→ 横屏下正常跳过按钮被判形态不合格，漏拦；
+     * - ancestorSizeOk（85%×35%）→ 合格的祖先被拒，点击退化成手势；
+     * - inTopRight（left > 屏宽一半）→ 「×」通道整体失效；
+     * - tryBlindTap（92%/5.5%）→ 点到屏幕中部。
+     *
+     * 尺寸变化是低频事件（只有转屏才会变），所以按值比较后再赋值，
+     * 避免每次扫描都写 volatile 字段。
+     */
+    private fun refreshScreenSize() {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        if (w > 0f && h > 0f && (w != screenW || h != screenH)) {
+            screenW = w
+            screenH = h
+        }
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         AppPrefs.serviceEverEnabled = true
-        val dm = resources.displayMetrics
-        screenW = dm.widthPixels.toFloat()
-        screenH = dm.heightPixels.toFloat()
+        refreshScreenSize()
         keyguard = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         power = getSystemService(Context.POWER_SERVICE) as? PowerManager
         if (scanThread == null) {
@@ -211,7 +234,7 @@ class AdAccessibilityService : AccessibilityService() {
             scanHandler = Handler(t.looper, object : Handler.Callback {
                 override fun handleMessage(msg: Message): Boolean {
                     try {
-                        if (msg.what == WHAT_STATE) handleWindowState(msg.obj as AccessibilityEvent)
+                        if (msg.what == WHAT_STATE) handleWindowState(msg.obj as WindowStateEvent)
                         else handleWindowContent()
                     } catch (t2: Throwable) {
                         Log.w(TAG, "dispatch", t2)
@@ -247,15 +270,28 @@ class AdAccessibilityService : AccessibilityService() {
             // 扫描线程忙的时候不会积压出一长串早就过期的扫描任务。
             if (!scanHandler.hasMessages(WHAT_CONTENT)) scanHandler.sendEmptyMessage(WHAT_CONTENT)
         } else {
-            scanHandler.sendMessage(Message.obtain(scanHandler, WHAT_STATE, e))
+            // 0.9.19：在主线程就把要用的字段抽成不可变数据再投递。
+            //
+            // 旧实现直接把 AccessibilityEvent 对象传过 Handler 边界。系统侧对这
+            // 个对象的回收时机不由应用控制，onAccessibilityEvent 返回后其字段
+            // 可能已经被清空——扫描线程再读就是空值，表现为这次事件白丢。
+            // 这里只取 packageName / className 两个真正要用的字段，零额外开销。
+            val pkg = try { e.packageName?.toString() } catch (_: Throwable) { null }
+            val cls = try { e.className?.toString() } catch (_: Throwable) { null }
+            if (pkg.isNullOrEmpty()) return
+            val msg = Message.obtain(scanHandler, WHAT_STATE, WindowStateEvent(pkg, cls))
+            scanHandler.sendMessage(msg)
         }
     }
 
+    /** 从 AccessibilityEvent 抽出来的不可变快照，跨线程安全 */
+    private class WindowStateEvent(val pkg: String, val cls: String?)
+
     // ---------- 窗口事件：会话的开关都只发生在这里 ----------
 
-    private fun handleWindowState(e: AccessibilityEvent) {
-        val pkg = e.packageName?.toString() ?: return
-        val cls = e.className?.toString()
+    private fun handleWindowState(ev: WindowStateEvent) {
+        val pkg = ev.pkg
+        val cls = ev.cls
         val now = System.currentTimeMillis()
 
         // 1) 系统栏与锁屏：状态栏、导航栏、锁屏界面都归 systemui
@@ -499,6 +535,9 @@ class AdAccessibilityService : AccessibilityService() {
         if (session !== s) return
         // 用户在会话进行中才把这个应用加进免拦截名单：立刻停手。
         if (AppPrefs.isExempt(s.pkg)) return
+        // 每次扫描前刷新一次屏幕尺寸，转屏后所有比例判定才不会错位（0.9.19）。
+        // 尺寸没变时这一步只做两次字段比较，开销可忽略。
+        refreshScreenSize()
         // 用户正停在清屏自己的界面上时不必扫描，少一次就少一次主线程/CPU 争用。
         if (paused) return
         if (s.done) {
@@ -588,10 +627,24 @@ class AdAccessibilityService : AccessibilityService() {
             }
             scannedActive = true
         }
-        // 绝大多数开屏广告就在活动窗口里，上面已经扫完了。只有会话显示
-        // "这一页确实有广告迹象却还没找到"时，才值得再去翻其它窗口——
-        // 那些窗口的 root 每一次都是一次跨进程调用，白翻代价不小。
-        if (scannedActive && s.hints == 0) return null
+        // 什么时候值得再去翻其它窗口？
+        //
+        // 0.9.19：旧条件 `if (scannedActive && s.hints == 0) return null` 是个死结。
+        // hints 只在 findSkipNode 内部命中文案 / skip 型 id / 右上角关闭时才置位，
+        // 而"广告 SDK 在独立进程里渲染开屏页、活动窗口仍是宿主主界面"正是
+        // 0.9.5 专门修过的场景——那种页面活动窗口里本来就没有任何跳过文案，
+        // hints 恒为 0，于是走到这里直接返回，独立进程的窗口一次都扫不到，
+        // 0.9.5 的修复被这行抵消了一半。
+        //
+        // 现在改成「有迹象」或「活动窗口可疑」时都去翻。什么算可疑：
+        // 1. 活动窗口的包名跟会话包名不一致（广告 SDK 独立进程的典型特征）；
+        // 2. 活动窗口可见文字极少（纯图片/视频开屏，文案通道本来就失效）。
+        // 冷路径下多翻几轮窗口的代价，远小于漏掉这类广告。
+        if (scannedActive && s.hints == 0) {
+            val activePkg = active?.packageName?.toString()
+            val pkgMismatch = activePkg != null && activePkg != s.pkg
+            if (!pkgMismatch && !looksLikeImageAd()) return null
+        }
         val list = try { windows } catch (_: Throwable) { null } ?: return null
         for (w in list) {
             try {
@@ -822,7 +875,7 @@ class AdAccessibilityService : AccessibilityService() {
     /**
      * 执行跳过（0.8 重写）。
      *
-     * 每个控件最多尝试两次：第一次 ACTION_CLICK，400ms 后仍在则用手势再来一次。
+     * 每个控件最多尝试两次：第一次 ACTION_CLICK，260ms 后仍在则用手势再来一次。
      * 只有确认控件消失才计入统计，避免"点了但没关"的虚高数字。
      */
     private fun tryClick(s: Session, node: AccessibilityNodeInfo) {
@@ -882,6 +935,13 @@ class AdAccessibilityService : AccessibilityService() {
         if (session !== s) return
         if (skipGone(s)) {
             s.done = true
+            // 0.9.19：这里直接把"刚跳过成功的包"记下来。
+            //
+            // 旧实现把记录写在 endSession(reason == "success") 里，但 verify() 成功后
+            // 是故意不结束会话的（为了覆盖分段播放），所以 "success" 从来不传进来，
+            // lastSkippedPkg 恒为空、SKIP_REOPEN_GUARD_MS(8s) 被整体短路，
+            // 实际只剩 REOPEN_COOLDOWN_MS(3s)。刚跳完的应用 3 秒后又会被开会话扫满 10 秒。
+            lastSkippedPkg = s.pkg
             cooldowns["ok:skip:" + s.pkg] = System.currentTimeMillis()
             StatsStore.record(s.pkg, "skip")
             StatsStore.recordAction(s.pkg, "skip", label.take(24), "success")
@@ -1005,9 +1065,6 @@ class AdAccessibilityService : AccessibilityService() {
         return safeTap(node)
     }
 
-    private fun tapCenter(r: Rect): Boolean =
-        tap(r.exactCenterX(), r.exactCenterY())
-
     private fun tap(x: Float, y: Float): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
         val path = Path()
@@ -1126,9 +1183,21 @@ class AdAccessibilityService : AccessibilityService() {
         return false
     }
 
+    /**
+     * 完全不理会的前台包名：清屏自己、系统 UI、桌面。
+     *
+     * 0.9.19：删掉了 `pkg.startsWith("com.android.")`。
+     *
+     * 那是 0.8 之前留下的粗筛，本意是挡系统组件，实际把 `com.android.chrome`
+     * （Chrome）、`com.android.vending`（Play 商店）、`com.android.mms`（短信）
+     * 全都挡在了会话之外——这些是有开屏广告的正常应用。而上方的注释
+     * （handleWindowState 第 3 条）明确写着"不能用 com.android. 前缀，那样会把
+     * Chrome 也算进来"，注释和实现对不上，这里是实现错了。
+     *
+     * 真正需要精确排除的系统弹层由 isTransientWindow 负责（那才是正确写法）。
+     */
     private fun isIgnoredPkg(pkg: String): Boolean {
-        return pkg == packageName || pkg == "com.android.systemui" ||
-            pkg.startsWith("com.android.") || pkg == "com.miui.home"
+        return pkg == packageName || pkg == "com.android.systemui" || pkg == "com.miui.home"
     }
 
     /**

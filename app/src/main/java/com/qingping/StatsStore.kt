@@ -319,11 +319,24 @@ object StatsStore {
             }
             root.put("actions", aarr)
             val json = root.toString()
-            dirty = false
             val target = file
             io.execute {
                 try {
-                    target.writeText(json)
+                    // 0.9.19：原子写。旧实现直接 target.writeText(json)，一旦写入中途
+                    // 进程被杀（无障碍服务每 2 秒落一次盘，低内存回收很常见）就会得到
+                    // 半截 JSON；下次 load() 解析失败拿不到数据，而任意一次 record()
+                    // 又会用空数据覆盖掉这份半截文件——手工抢救的机会都没有。
+                    //
+                    // 现在先写同目录的 .tmp 再 rename：rename 是原子的，读者要么看到
+                    // 旧文件、要么看到新文件，不会看到中间态。
+                    val tmp = File(target.parentFile, target.name + ".tmp")
+                    tmp.writeText(json)
+                    if (!tmp.renameTo(target)) {
+                        // 个别文件系统上 rename 覆盖会失败，退回整份写（至少不再是半截）
+                        target.writeText(json)
+                        tmp.delete()
+                    }
+                    dirty = false
                 } catch (t: Throwable) {
                     // 写失败把脏标记放回去，下一次 record 会重新排队
                     dirty = true
@@ -340,29 +353,53 @@ object StatsStore {
     private fun load() {
         try {
             if (!file.exists()) return
-            val root = JSONObject(file.readText())
+            val root = try {
+                JSONObject(file.readText())
+            } catch (t: Throwable) {
+                // 0.9.19：整份 JSON 解析失败（多半是旧版非原子写留下的半截文件）。
+                // 不能就这样放弃——否则 apps 为空，下一次 record() 会用空数据覆盖
+                // 掉这份坏文件，连手工抢救的机会都没有。改名备份后从空开始。
+                Log.w(TAG, "stats.json unreadable, keep a backup and start empty", t)
+                try {
+                    file.renameTo(File(file.parentFile, file.name + ".bad"))
+                } catch (_: Throwable) {
+                }
+                return
+            }
             val arr = root.optJSONArray("apps") ?: return
             // 旧版 stats.json 没有 days 字段：下面的 optJSONObject 判空即可兼容，
             // 同时用 todayKey/today 补一条当天历史，避免升级后首日的趋势柱状图显示 0。
             val cutoff = cutoffKey(KEEP_DAYS)
             for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                val s = AppStat(
-                    pkg = o.getString("pkg"),
-                    total = o.optInt("total"),
-                    today = o.optInt("today"),
-                    todayKey = o.optString("todayKey"),
-                    lastAt = o.optLong("lastAt"),
-                    lastFrom = o.optString("lastFrom")
-                )
-                val r = o.optJSONObject("rules")
-                if (r != null) for (k in r.keys()) s.rules[k] = r.optInt(k)
-                val dm = o.optJSONObject("days")
-                if (dm != null) for (k in dm.keys()) s.days[k] = dm.optInt(k)
-                if (s.days.isEmpty() && s.today > 0 && s.todayKey >= cutoff) {
-                    s.days[s.todayKey] = s.today
+                // 0.9.19：单条记录独立容错。旧实现用 o.getString("pkg")，任何一条缺
+                // pkg 就抛异常，被外层 catch 吞掉后整个文件的统计全部作废。
+                // 现在坏条目跳过，其余照常恢复。
+                try {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val pkg = o.optString("pkg")
+                    if (pkg.isEmpty()) continue
+                    val s = AppStat(
+                        pkg = pkg,
+                        total = o.optInt("total"),
+                        today = o.optInt("today"),
+                        todayKey = o.optString("todayKey"),
+                        lastAt = o.optLong("lastAt"),
+                        lastFrom = o.optString("lastFrom")
+                    )
+                    val r = o.optJSONObject("rules")
+                    if (r != null) for (k in r.keys()) s.rules[k] = r.optInt(k)
+                    val dm = o.optJSONObject("days")
+                    if (dm != null) for (k in dm.keys()) s.days[k] = dm.optInt(k)
+                    if (s.days.isEmpty() && s.today > 0 && s.todayKey >= cutoff) {
+                        s.days[s.todayKey] = s.today
+                    }
+                    // 顺手裁掉过期日期键：旧实现只在 record() 时才裁剪，长期不用的
+                    // 应用会把未来/远古的键一直堆着。
+                    if (s.days.size > KEEP_DAYS) s.days.keys.removeAll { it < cutoff }
+                    apps[s.pkg] = s
+                } catch (_: Throwable) {
+                    // 单条坏数据不影响其它应用
                 }
-                apps[s.pkg] = s
             }
             val darr = root.optJSONArray("diag")
             if (darr != null) for (i in 0 until darr.length()) {

@@ -96,6 +96,10 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
 
     private val rect = RectF()
 
+    /** 缓存的渐变（0.9.19）：尺寸和颜色不变时复用，避免每帧分配一个 Shader */
+    private var arcShader: LinearGradient? = null
+    private var shaderKey: Int = 0
+
     /**
      * 当前弧线角度。
      *
@@ -203,12 +207,21 @@ class SpinnerRingView(ctx: Context) : View(ctx) {
         canvas.drawCircle(cx, cy, r, track)
 
         if (running) {
-            // 弧头亮、弧尾淡
-            arc.shader = LinearGradient(
-                cx - r, cy - r, cx + r, cy + r,
-                base, tail,
-                Shader.TileMode.CLAMP
-            )
+            // 弧头亮、弧尾淡。
+            //
+            // 0.9.19：Shader 改成只在尺寸/颜色变化时重建。旧实现每帧 new 一个
+            // LinearGradient——running 时每帧 invalidate，120Hz 屏上就是
+            // 每秒 120 个 shader 对象分配，对这个"小圆环"来说完全是浪费。
+            // 渐变的起止点只依赖 cx/cy/r，尺寸不变时是常量。
+            if (arcShader == null || shaderKey != base) {
+                arcShader = LinearGradient(
+                    cx - r, cy - r, cx + r, cy + r,
+                    base, tail,
+                    Shader.TileMode.CLAMP
+                )
+                shaderKey = base
+            }
+            arc.shader = arcShader
             canvas.drawArc(rect, angle, 100f, false, arc)
             arc.shader = null
         } else {
@@ -241,11 +254,18 @@ class ToggleView(ctx: Context, initiallyOn: Boolean, private val onToggle: (Bool
         set(v) {
             if (field == v) return
             field = v
+            // 状态变了要让读屏软件知道，否则念的还是旧状态
+            contentDescription = if (v) "已开启" else "已关闭"
             animateTo(if (v) 1f else 0f)
         }
 
     init {
         isClickable = true
+        // 0.9.19：补齐无障碍语义。自绘 View 默认对 TalkBack 只是一个"按钮"，
+        // 开和关念法完全相同——而清屏本身是靠无障碍服务工作的应用，
+        // 自己的界面把人挡在门外说不过去。
+        isFocusable = true
+        contentDescription = if (initiallyOn) "已开启" else "已关闭"
         setOnClickListener {
             isOn = !isOn
             onToggle(isOn)
