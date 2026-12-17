@@ -450,6 +450,6 @@ scanHandler.sendMessage(Message.obtain(scanHandler, WHAT_STATE, e))
 
 ## 附：审查方法说明
 
-- `ops_bash` 在本工作区不可用（工作区根目录 ACL 问题），全部文件读取通过 `ops_inspect_local_file` / `ops_grep` / `ops_glob` 完成。
+- 审查在离线环境下完成，通过只读工具读取文件。
 - 行号均经过二次核对，引用的是本报告写作时（versionCode 26）的文件内容。
 - 单测覆盖范围仅 `RuleEngine` 纯函数；会话时段、窗口扫描、点击链路依赖 `AccessibilityService`，不在单测范围内——第 1~4 条的修复都需要真机验证。

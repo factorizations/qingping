@@ -62,6 +62,13 @@ class MainActivity : Activity() {
     /** 下方卡片是否已建好。首帧之前 onResume 就会触发 refresh，此时控件还不存在 */
     private var uiReady = false
 
+    /** 首帧之后建卡任务（0.9.21）：onDestroy 时要撤掉，避免 Activity 销毁后
+     *  回调再往已脱离窗口的 View 树里加控件。 */
+    private val buildCardsRunnable = Runnable { buildCards() }
+
+    /** ScrollView 根（建卡任务挂在它上面，需要在 onDestroy 撤回调） */
+    private lateinit var scrollView: ScrollView
+
     // 应用图标与名称缓存。getApplicationIcon / getApplicationInfo 都是跨进程调用，
     // 列表里每个应用各来一次，在重建列表时会明显顶手；缓存后只有首次需要付这个成本。
     private val iconCache = HashMap<String, Drawable>()
@@ -94,6 +101,7 @@ class MainActivity : Activity() {
             isFillViewport = true
             overScrollMode = View.OVER_SCROLL_NEVER
         }
+        scrollView = scroll
         // 左右 20dp：iOS 的分组列表用的是 16~20，卡片贴边太近会显得挤。
         //
         // 关键：状态栏让位放在 ScrollView 的 paddingTop 上，而不是内容根布局上。
@@ -116,17 +124,22 @@ class MainActivity : Activity() {
         root.addView(buildHero(), matchWrap(Ui.dp(this, Ui.Space.M)))
         setContentView(scroll)
 
-        scroll.post {
-            root.addView(buildTrendCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
-            root.addView(buildAppCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
-            root.addView(buildRuleCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
-            root.addView(buildDiagCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
-            root.addView(buildAboutCard(), matchWrap(0))
-            uiReady = true
-            listSig = ""
-            refresh()
-        }
+        scroll.post(buildCardsRunnable)
         requestNotificationPermissionIfNeeded()
+    }
+
+    /** 首帧之后把下面几张卡片加进来（0.9.21 从 onCreate 的匿名 lambda 提出来，
+     *  便于 onDestroy 撤回调） */
+    private fun buildCards() {
+        val root = (scrollView.getChildAt(0) as? LinearLayout) ?: return
+        root.addView(buildTrendCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+        root.addView(buildAppCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+        root.addView(buildRuleCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+        root.addView(buildDiagCard(), matchWrap(Ui.dp(this, Ui.Space.M)))
+        root.addView(buildAboutCard(), matchWrap(0))
+        uiReady = true
+        listSig = ""
+        refresh()
     }
 
     private fun dp(v: Float): Int = Ui.dp(this, v)
@@ -928,6 +941,12 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         iconHandler.removeCallbacks(iconPump)
         iconQueue.clear()
+        // 0.9.21：撤掉首帧建卡任务，并把还在跑的数字动画停掉——
+        // 旧实现 Activity 销毁后回调仍可能往已脱离窗口的 View 树里加控件，
+        // 或者 ValueAnimator 继续写已销毁的 TextView。
+        if (::scrollView.isInitialized) scrollView.removeCallbacks(buildCardsRunnable)
+        if (::numToday.isInitialized) (numToday.tag as? ValueAnimator)?.cancel()?.also { numToday.tag = null }
+        if (::numTotal.isInitialized) (numTotal.tag as? ValueAnimator)?.cancel()?.also { numTotal.tag = null }
         super.onDestroy()
     }
 

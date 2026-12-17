@@ -4,14 +4,10 @@ import android.app.Activity
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
 import android.graphics.Paint
 import android.graphics.Path
-import android.graphics.PixelFormat
-import android.graphics.RadialGradient
-import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -21,7 +17,6 @@ import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -213,14 +208,6 @@ object Ui {
         )
     }
 
-    /** 无底色的水波纹（列表行用） */
-    fun rippleTransparent(ctx: Context, radiusDp: Float = 0f): Drawable =
-        RippleDrawable(
-            ColorStateList.valueOf(if (night) 0x1FFFFFFF else 0x10000000),
-            null,
-            round(ctx, Color.WHITE, radiusDp)
-        )
-
     // ---------------- 按钮 ----------------
 
     /** 主按钮：品牌色填充 + 高对比文字，按下态压暗 */
@@ -392,13 +379,6 @@ object Ui {
     }
 
     /** 小圆点（列表状态用） */
-    fun dot(ctx: Context, color: Int, sizeDp: Float): View = View(ctx).apply {
-        background = GradientDrawable().apply {
-            shape = GradientDrawable.OVAL
-            setColor(color)
-        }
-        layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
-    }
 
     /** 圆形图标底座（空状态、行首用） */
     fun iconCircle(ctx: Context, color: Int, sizeDp: Float): View = View(ctx).apply {
@@ -407,58 +387,6 @@ object Ui {
             setColor(color)
         }
         layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
-    }
-
-    /**
-     * 整行可点的列表项：左图标 / 中间两行文字 / 右侧控件。
-     *
-     * 抽出来是因为主界面、名单页、诊断页都要这种行，各写一遍难免细节漂移。
-     * minHeight 给到 56dp，符合触控目标下限；按下态用水波纹而不是变色，
-     * 滑动列表时不会出现"一行一直亮着"的残留。
-     */
-    fun listRow(
-        ctx: Context,
-        icon: Drawable?,
-        title: String,
-        subtitle: String?,
-        trailing: View?
-    ): LinearLayout {
-        val row = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            minimumHeight = dp(ctx, 56f)
-            setPadding(dp(ctx, 0f), dp(ctx, 10f), dp(ctx, 0f), dp(ctx, 10f))
-            isClickable = true
-        }
-        if (icon != null) {
-            row.addView(ImageView(ctx).apply {
-                setImageDrawable(icon)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                clipToOutline = true
-            }, LinearLayout.LayoutParams(dp(ctx, 38f), dp(ctx, 38f)))
-        }
-        val col = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-                .also {
-                    it.leftMargin = if (icon != null) dp(ctx, Space.M) else 0
-                    it.rightMargin = dp(ctx, Space.S)
-                }
-        }
-        col.addView(text(ctx, title, 15f, TEXT).apply {
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-        })
-        if (!subtitle.isNullOrEmpty()) {
-            col.addView(hint(ctx, subtitle).apply {
-                setPadding(0, dp(ctx, 3f), 0, 0)
-                maxLines = 1
-                ellipsize = android.text.TextUtils.TruncateAt.END
-            })
-        }
-        row.addView(col)
-        if (trailing != null) row.addView(trailing)
-        return row
     }
 
     // ---------------- 系统栏 ----------------

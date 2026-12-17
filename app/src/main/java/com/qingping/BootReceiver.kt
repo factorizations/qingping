@@ -120,15 +120,11 @@ class BootReceiver : BroadcastReceiver() {
 
     private fun onRecheck(context: Context) {
         AppPrefs.init(context)
-        // 复查时再判一次"是否已被系统回收授权"
+        // 0.9.21：简化。旧实现这里判了 enabledInSettings 但两个分支都发通知，
+        // 属于死分支。45 秒后只要"曾经启用过 + 服务仍没跑起来"就该提醒——
+        // 不管是开机早期绑得慢（现在早就超出宽限）还是 45 秒内被解绑。
         if (!AppPrefs.serviceEverEnabled) return
         if (AdAccessibilityService.running) return
-        val enabledInSettings = NotificationHelper.isServiceEnabledInSettings(context)
-        if (!enabledInSettings) {
-            // 这 45 秒里被解绑了，同样要提醒
-            NotificationHelper.notifyServiceDown(context)
-            return
-        }
         NotificationHelper.notifyServiceDown(context)
     }
 }

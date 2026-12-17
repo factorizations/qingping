@@ -53,6 +53,17 @@ object StatsStore {
 
     private val apps = LinkedHashMap<String, AppStat>()
     @Volatile private var dirty = false
+    /**
+     * 脏代数（0.9.21）：每次 markDirty 自增，用来判断一次后台写盘完成后
+     * 是否有更新的内存改动需要保留 dirty=true。
+     *
+     * 0.9.19 把 `dirty = false` 挪到后台写盘线程里，引入了丢数据的窗口：
+     * flush 在锁内生成快照 S1 排队写盘，写盘期间 record 写入 S2 并置
+     * dirty=true，随后写盘线程写完 S1 执行 dirty=false，把 S2 的脏标记
+     * 清掉了——2 秒后的 saveRunnable 看到 !dirty 直接返回，S2 永远不落盘。
+     * 现在 dirty 的清零在锁内（提交快照时清），后台只在失败且代数未变时恢复。
+     */
+    private var generation = 0L
     /** 已经排了一次落盘任务，别重复排 */
     private var savePending = false
     private val handler = Handler(Looper.getMainLooper())
@@ -113,6 +124,7 @@ object StatsStore {
     /** 打脏标记并按 2 秒节流排一次落盘（调用方已持有对象锁） */
     private fun markDirty() {
         dirty = true
+        generation++
         // 固定 2 秒节流，而不是每次 record 都 remove + post 一遍。
         // 改写行为上等价（本来就最多 2 秒落一次盘），但省掉了每次拦截都碰一次
         // 消息队列 removeCallbacks 的开销。
@@ -178,11 +190,14 @@ object StatsStore {
     @Synchronized
     fun recordDiag(pkg: String, reason: String, nodes: List<String>) {
         if (!AppPrefs.diagnosticsEnabled) return
+        if (!::file.isInitialized) return
         diag.addFirst(DiagEntry(System.currentTimeMillis(), pkg, reason, nodes.toList()))
         while (diag.size > DIAG_MAX) diag.removeLast()
-        dirty = true
-        handler.removeCallbacks(saveRunnable)
-        handler.postDelayed(saveRunnable, 2000)
+        // 0.9.21：改走 markDirty()，与 record()/recordAction() 共用同一套节流。
+        // 旧实现自己 removeCallbacks + postDelayed 却不改 savePending，
+        // 于是 savePending 与实际排队状态会脱节：后面一次 markDirty 以为
+        // 已经排过而不排，或者反过来重复排。
+        markDirty()
     }
 
     @Synchronized fun diagSnapshot(): List<DiagEntry> = diag.toList()
@@ -320,6 +335,11 @@ object StatsStore {
             root.put("actions", aarr)
             val json = root.toString()
             val target = file
+            // 0.9.21：在锁内把 dirty 清掉并记下代数。写盘期间若有新改动，
+            // markDirty() 会把 dirty 重新置 true 并让代数前进，两者都不会
+            // 被后台线程覆盖（后台失败时只在代数未变时才恢复 dirty）。
+            val snapGen = generation
+            dirty = false
             io.execute {
                 try {
                     // 0.9.19：原子写。旧实现直接 target.writeText(json)，一旦写入中途
@@ -336,11 +356,13 @@ object StatsStore {
                         target.writeText(json)
                         tmp.delete()
                     }
-                    dirty = false
                 } catch (t: Throwable) {
-                    // 写失败把脏标记放回去，下一次 record 会重新排队
-                    dirty = true
                     Log.w(TAG, "write stats failed", t)
+                    // 写失败：只有在此之后没有更新的改动时才恢复 dirty，
+                    // 否则会把新改动的脏标记错误地清掉。
+                    synchronized(this@StatsStore) {
+                        if (generation == snapGen) dirty = true
+                    }
                 }
             }
         } catch (t: Throwable) {

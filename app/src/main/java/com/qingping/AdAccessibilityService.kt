@@ -187,6 +187,12 @@ class AdAccessibilityService : AccessibilityService() {
     /** 锁屏窗口盖住过当前 App，下次同包回来按温启动处理 */
     private var wakeupPending = false
 
+    /**
+     * 系统界面（通知栏 / 最近任务）出现过（0.9.21）。
+     * 用来到达同包时判断"这是一次从系统界面返回的前台重入"。
+     */
+    private var returnedViaSystemUi = false
+
     /** 上一次以"跳过成功"结束的包，用于抑制同包会话的立即重建 */
     private var lastSkippedPkg = ""
 
@@ -300,6 +306,11 @@ class AdAccessibilityService : AccessibilityService() {
                 // 锁屏：记住"当前 App 被盖住了"，解锁回来就是一次温启动
                 wakeupPending = true
                 endSession("lock")
+            } else {
+                // 0.9.21：从通知栏 / 最近任务面板回到应用时，系统只发 systemui 的
+                // 窗口事件，包名不会变化。标记一下，让 6.2 能把"回到同一个包"
+                // 当作一次重新前台来开会话（旧实现整段时间不再扫描）。
+                returnedViaSystemUi = true
             }
             // 下拉通知栏、调音量：用户只是临时看了眼面板，会话必须活着。
             // 否则开屏广告期间顺手拉一下通知栏，这次广告就再也跳不掉了。
@@ -389,17 +400,38 @@ class AdAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 6) 会话已经结束（超时 / 上次跳成功 / 从后台冷切回来），但同一个 App
-        //    又在前台了 —— 说明它可能又放了一次开屏广告（很多 App 从后台
-        //    返回、或者在应用内切换后都会重放）。旧实现只在"包名变化"时才开
-        //    会话，这类重放就整体漏掉了。这里补上重建。
+        // 6) 会话已经结束，但同一个包又来了窗口事件：应用内页面切换
+        //    （换 Activity、关弹窗、关图片等），**不是**一次新的前台进入。
+        //
+        // 0.9.20：以前这里会在会话为空时重建一个新的 10 秒会话（3 秒冷却）。
+        // 后果是用户在应用里正常翻页、关图片、切 Activity 时也被当成"可能又放
+        // 开屏了"，重新扫描并命中界面上的「跳过 / 关闭 / ×」——这就是"正常使用
+        // 中被自动跳过"误触的根源。
+        //
+        // 0.9.21：完全删掉同包重建又漏掉了两种真实重新前台的场景——
+        //   a) 从通知栏/最近任务回到同一个应用（systemui 事件提前返回，
+        //      lastForegroundPkg 仍是该应用，包名不会变）；
+        //   b) 会话超时后，同包内又拉起一个广告 SDK 全屏 Activity。
+        // 现在：b) 在会话为空的分支里单独处理（不依赖会话）；
+        // a) 用 returnedViaSystemUi 标记检测（systemui 显示过后再回到同一个包）。
         if (session == null) {
-            if (!isIgnoredPkg(pkg) && !isTransientWindow(pkg) &&
-                (lastSkippedPkg != pkg || now - (cooldowns["ok:skip:" + pkg] ?: 0L) >= SKIP_REOPEN_GUARD_MS) &&
-                shouldFire("reopen:" + pkg, now, REOPEN_COOLDOWN_MS)
+            // 6.1 广告 SDK 全屏 Activity：本身就有明确类名前缀，与是否还在
+            //     开屏窗口内无关，会话超时后同样要关（0.9.21 修复 0.9.20 的漏关）。
+            if (AppPrefs.adActivityEnabled && cls != null && RuleEngine.isAdActivity(cls) &&
+                shouldFire("close:" + pkg + ":" + cls, now, CLICK_OK_COOLDOWN_MS)
             ) {
-                Log.i(TAG, "reopen session on same pkg: " + pkg)
+                if (!clickCloseButton()) performGlobalAction(GLOBAL_ACTION_BACK)
+                StatsStore.record(pkg, "close", pkg)
+                StatsStore.recordAction(pkg, "close", cls ?: "-", "close")
+                Log.i(TAG, "closed ad activity (no session): " + cls)
+                return
+            }
+            // 6.2 从系统界面（通知栏 / 最近任务）回到同一个包 = 一次重新前台。
+            if (returnedViaSystemUi && !isIgnoredPkg(pkg) && !isTransientWindow(pkg)) {
+                returnedViaSystemUi = false
+                Log.i(TAG, "reenter same pkg via system ui: " + pkg)
                 startSession(pkg, true, cls)
+                return
             }
             return
         }
@@ -629,21 +661,18 @@ class AdAccessibilityService : AccessibilityService() {
         }
         // 什么时候值得再去翻其它窗口？
         //
-        // 0.9.19：旧条件 `if (scannedActive && s.hints == 0) return null` 是个死结。
-        // hints 只在 findSkipNode 内部命中文案 / skip 型 id / 右上角关闭时才置位，
-        // 而"广告 SDK 在独立进程里渲染开屏页、活动窗口仍是宿主主界面"正是
-        // 0.9.5 专门修过的场景——那种页面活动窗口里本来就没有任何跳过文案，
-        // hints 恒为 0，于是走到这里直接返回，独立进程的窗口一次都扫不到，
-        // 0.9.5 的修复被这行抵消了一半。
+        // 0.9.19 曾用「活动窗口包名不一致或 looksLikeImageAd()（可见文字 ≤ 4）」
+        // 作为放行条件，但后者在正常应用里也很容易成立——图库、视频播放器、
+        // 游戏加载页、相机预览都文字极少，于是每次扫描都多翻一遍全部窗口，
+        // 命中别处的「关闭 / ×」造成误触。
         //
-        // 现在改成「有迹象」或「活动窗口可疑」时都去翻。什么算可疑：
-        // 1. 活动窗口的包名跟会话包名不一致（广告 SDK 独立进程的典型特征）；
-        // 2. 活动窗口可见文字极少（纯图片/视频开屏，文案通道本来就失效）。
-        // 冷路径下多翻几轮窗口的代价，远小于漏掉这类广告。
+        // 0.9.20 收紧：只在「活动窗口包名 ≠ 会话包名」时去翻其它窗口。
+        // 这正是广告 SDK 独立进程窗口的典型特征；正常同包页面不会再被
+        // 全窗口扫描波及。
         if (scannedActive && s.hints == 0) {
             val activePkg = active?.packageName?.toString()
             val pkgMismatch = activePkg != null && activePkg != s.pkg
-            if (!pkgMismatch && !looksLikeImageAd()) return null
+            if (!pkgMismatch) return null
         }
         val list = try { windows } catch (_: Throwable) { null } ?: return null
         for (w in list) {
