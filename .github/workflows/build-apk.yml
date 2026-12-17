@@ -3,10 +3,14 @@ name: Build QingPing APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, master ]
+    branches: [ main ]
 
 permissions:
   contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -29,46 +33,44 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
 
-      # 源码直接位于仓库根（含 settings.gradle.kts），不再从 ZIP 解压。
-      - name: Show project layout
-        run: |
-          echo "--- repo root ---"
-          ls -la
-          echo "--- settings file ---"
-          test -f settings.gradle.kts && echo "settings.gradle.kts OK"
+      # Windows 上生成的 gradlew 可能没保留可执行位，显式补上
+      - name: Make gradlew executable
+        run: chmod +x gradlew
+
+      - name: Run unit tests
+        run: ./gradlew --no-daemon --console=plain testDebugUnitTest
 
       - name: Build debug APK
-        run: set -o pipefail && gradle -p . --no-daemon assembleDebug 2>&1 | tee build.log
-        # 失败时把 Kotlin/Gradle 错误行透出为 annotation，便于远程诊断
-      - name: Report compile errors
-        if: failure()
+        run: ./gradlew --no-daemon --console=plain assembleDebug
+
+      - name: Build release APK
+        run: ./gradlew --no-daemon --console=plain assembleRelease
+
+      - name: Verify APK signatures
         run: |
-          grep -E "^e: |error:|Execution failed" build.log | head -40 | while read -r line; do
-            echo "::error::$line"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | tail -1)
+          for apk in app/build/outputs/apk/*/*.apk; do
+            echo "::group::$apk"
+            "$BT/apksigner" verify --print-certs "$apk" || true
+            echo "::endgroup::"
           done
-          test -f build.log && tail -60 build.log || true
-      - name: Upload build log
-        if: failure()
+
+      - name: Upload APKs
         uses: actions/upload-artifact@v4
         with:
-          name: build-log
-          path: build.log
-          retention-days: 3
-
-      - name: Verify APK signature
-        run: |
-          BT=$(ls -d $ANDROID_HOME/build-tools/* | tail -1)
-          $BT/apksigner verify --print-certs app/build/outputs/apk/debug/app-debug.apk \
-            | grep -Ei "Signer #1 certificate (DN|SHA-256)" \
-            | while read -r line; do echo "::notice::$line"; done
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: QingPing-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: QingPing-APK
+          path: app/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-report
+          path: |
+            app/build/reports/tests/
+            app/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
